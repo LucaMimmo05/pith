@@ -16,7 +16,7 @@ const stripMarks = (s: string) =>
 
 export function parse(content: string): Meta {
 	const lines = content.split('\n').filter((l) => l.trim());
-	const title = stripMarks(lines[0] ?? '') || 'Nuova nota';
+	const title = stripMarks(lines[0] ?? '') || 'New note';
 	const preview = lines.slice(1).map(stripMarks).filter(Boolean).join(' ').slice(0, 120);
 	const tags = new Set<string>();
 	for (const m of content.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]+)/gu)) tags.add(m[1].toLowerCase());
@@ -29,10 +29,10 @@ export function formatDate(secs: number, nowMs = Date.now()): string {
 	const d = new Date(secs * 1000);
 	const startOfToday = new Date(nowMs).setHours(0, 0, 0, 0);
 	const diff = Math.floor((startOfToday - new Date(d).setHours(0, 0, 0, 0)) / dayMs);
-	if (diff <= 0) return d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-	if (diff === 1) return 'Ieri';
-	if (diff < 7) return d.toLocaleDateString('it-IT', { weekday: 'long' });
-	return d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' });
+	if (diff <= 0) return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+	if (diff === 1) return 'Yesterday';
+	if (diff < 7) return d.toLocaleDateString('en-GB', { weekday: 'long' });
+	return d.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit' });
 }
 
 /** Every word of the query must appear; title hits rank first. */

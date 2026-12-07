@@ -5,58 +5,70 @@
   </picture>
 </p>
 
-<p align="center"><b>Note veloci e pulite per Ubuntu.</b><br>Apri con una scorciatoia, scrivi, chiudi. Le note sono file Markdown tuoi.</p>
+<p align="center"><b>Quick, clean notes for Ubuntu.</b><br>Hit a shortcut, write, close. Your notes are plain Markdown files.</p>
 
-## Perché Pith
+## Why Pith
 
-Ogni nota è un file Markdown in `~/Notes`, quindi restano tue e leggibili da qualsiasi programma.
+Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable by any program, easy to sync with Syncthing, Dropbox or git, and never locked into an app.
 
-## Funzioni
+## Features
 
-- Layout a tre colonne: tag, lista note, editor.
-- Editor Markdown con formattazione mentre scrivi e checklist cliccabili.
-- Il titolo è la prima riga; il file prende il nome del titolo.
-- Tag con `#parola`, note fissate in alto, cestino in `~/Notes/.trash`.
-- Ricerca istantanea con `Ctrl+K`.
-- Tema chiaro e scuro in base al sistema.
+- Three-column layout: tags, note list, editor.
+- Markdown that formats as you type, with clickable checklists.
+- The first line is the title, and the file is named after it.
+- `#tags`, pinned notes, and a trash folder at `~/Notes/.trash`.
+- Instant search with `Ctrl+K`.
+- Light and dark theme, following your system.
+- Small and fast: a ~6 MB native binary (Tauri), no Electron.
 
-## Scorciatoie
+## Install
 
-| Tasti | Azione |
+Download the `.deb` from the [latest release](https://github.com/LucaMimmo05/pith/releases/latest):
+
+```bash
+sudo apt install ./pith_0.1.0_amd64.deb
+```
+
+Or [build it yourself](#development).
+
+## Keyboard shortcuts
+
+| Keys | Action |
 |---|---|
-| `Ctrl+N` | Nuova nota |
-| `Ctrl+K` | Cerca |
-| `Ctrl+Shift+P` | Fissa / stacca |
-| `Esc` | Nascondi la finestra |
-| `Ctrl+Q` | Chiudi Pith |
+| `Ctrl+N` | New note |
+| `Ctrl+K` | Search |
+| `Ctrl+Shift+P` | Pin / unpin |
+| `Esc` | Hide the window |
+| `Ctrl+Q` | Quit Pith |
 
-## Nota rapida da qualsiasi app
+## Quick note from any app
 
-Su Wayland le app non possono registrare scorciatoie globali. Si usa una scorciatoia di GNOME che lancia `pith --new`: l'app resta in background, quindi la finestra compare subito con una nota vuota.
+On Wayland, apps cannot register global shortcuts. Instead, bind a GNOME shortcut to `pith --new`. Pith keeps running in the background (closing the window only hides it), so the window appears instantly with an empty note.
 
 ```bash
 P=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pith/
 gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$P']"
 K=org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P
-gsettings set $K name 'Pith: nuova nota'
-gsettings set $K command "$HOME/.local/bin/pith --new"
+gsettings set $K name 'Pith: new note'
+gsettings set $K command "pith --new"
 gsettings set $K binding '<Control><Alt>n'
 ```
 
-## Sviluppo
+## Development
 
-Serve Rust, Node con pnpm e le librerie di Tauri ([prerequisiti](https://tauri.app/start/prerequisites/#linux)).
+You need Rust, Node with pnpm, and the [Tauri prerequisites for Linux](https://tauri.app/start/prerequisites/#linux).
 
 ```bash
 pnpm install
-pnpm tauri dev                 # app con ricarica automatica
-pnpm tauri build --no-bundle   # binario in src-tauri/target/release/pith
+pnpm tauri dev                 # app with hot reload
+pnpm tauri build --no-bundle   # binary in src-tauri/target/release/pith
+pnpm tauri build --bundles deb # .deb package
 ```
 
-`pnpm dev` apre solo l'interfaccia nel browser, con le note salvate in `localStorage`. Con `PITH_DIR=/percorso` l'app usa un'altra cartella al posto di `~/Notes`.
+`pnpm dev` runs only the interface in a browser, with notes stored in `localStorage`. Set `PITH_DIR=/some/path` to use a different folder instead of `~/Notes`.
 
 Stack: Tauri 2, SvelteKit (Svelte 5), CodeMirror 6.
 
-## Licenza
+## License
 
 [MIT](LICENSE)

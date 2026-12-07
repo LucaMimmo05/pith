@@ -215,10 +215,10 @@
 		<div class="brand">Pith</div>
 		<nav>
 			<button class="item" class:on={!tagFilter} onclick={() => (tagFilter = null)}>
-				<span>Tutte le note</span><span class="count">{notes.length}</span>
+				<span>All notes</span><span class="count">{notes.length}</span>
 			</button>
 			{#if tags.length}
-				<div class="label">Tag</div>
+				<div class="label">Tags</div>
 				{#each tags as [tag, count] (tag)}
 					<button class="item" class:on={tagFilter === tag} onclick={() => (tagFilter = tagFilter === tag ? null : tag)}>
 						<span># {tag}</span><span class="count">{count}</span>
@@ -227,15 +227,15 @@
 			{/if}
 		</nav>
 		<div class="hints">
-			<kbd>Ctrl K</kbd> cerca<br />
-			<kbd>Ctrl N</kbd> nuova nota
+			<kbd>Ctrl K</kbd> search<br />
+			<kbd>Ctrl N</kbd> new note
 		</div>
 	</aside>
 
 	<section class="list">
 		<header>
-			<h2>{tagFilter ? `# ${tagFilter}` : 'Tutte le note'}</h2>
-			<button class="icon" title="Nuova nota (Ctrl+N)" aria-label="Nuova nota" onclick={newNote}>
+			<h2>{tagFilter ? `# ${tagFilter}` : 'All notes'}</h2>
+			<button class="icon" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}>
 				<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 4v12M4 10h12" /></svg>
 			</button>
 		</header>
@@ -248,13 +248,13 @@
 				</button>
 			{/snippet}
 			{#if pinned.length}
-				<div class="label">Fissate</div>
+				<div class="label">Pinned</div>
 				{#each pinned as n (n.uid)}{@render row(n)}{/each}
-				{#if others.length}<div class="label">Note</div>{/if}
+				{#if others.length}<div class="label">Notes</div>{/if}
 			{/if}
 			{#each others as n (n.uid)}{@render row(n)}{/each}
 			{#if loaded && !visible.length}
-				<p class="empty">{tagFilter ? 'Nessuna nota con questo tag.' : 'Ancora nessuna nota.'}</p>
+				<p class="empty">{tagFilter ? 'No notes with this tag.' : 'No notes yet.'}</p>
 			{/if}
 		</div>
 	</section>
@@ -262,10 +262,10 @@
 	<main class="pane">
 		{#if selected}
 			<div class="actions">
-				<button class="icon" class:active={selected.pinned} title="Fissa in alto (Ctrl+Shift+P)" aria-label="Fissa in alto" onclick={togglePin}>
+				<button class="icon" class:active={selected.pinned} title="Pin to top (Ctrl+Shift+P)" aria-label="Pin to top" onclick={togglePin}>
 					<svg viewBox="0 0 20 20" width="17" height="17" fill={selected.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M7 3h6l-1 5 3 3v1.5H5V11l3-3-1-5zM10 12.5V17" /></svg>
 				</button>
-				<button class="icon" title="Sposta nel cestino" aria-label="Sposta nel cestino" onclick={trash}>
+				<button class="icon" title="Move to trash" aria-label="Move to trash" onclick={trash}>
 					<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4.5M11.5 9v4.5" /></svg>
 				</button>
 			</div>
@@ -274,8 +274,8 @@
 			{/key}
 		{:else if loaded}
 			<div class="blank">
-				<p>Nessuna nota selezionata</p>
-				<button class="primary" onclick={newNote}>Nuova nota</button>
+				<p>No note selected</p>
+				<button class="primary" onclick={newNote}>New note</button>
 			</div>
 		{/if}
 	</main>
@@ -284,13 +284,13 @@
 {#if paletteOpen}
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="overlay" onclick={closePalette}>
-		<div class="palette" role="dialog" tabindex="-1" aria-label="Cerca nelle note" onclick={(e) => e.stopPropagation()}>
+		<div class="palette" role="dialog" tabindex="-1" aria-label="Search notes" onclick={(e) => e.stopPropagation()}>
 			<input
 				bind:this={paletteInput}
 				bind:value={query}
 				oninput={() => (cursor = 0)}
 				onkeydown={onPaletteKey}
-				placeholder="Cerca nelle note…"
+				placeholder="Search notes…"
 				spellcheck="false"
 			/>
 			<div class="results">
@@ -300,7 +300,7 @@
 						<span class="rs">{snippet(n.content, query)}</span>
 					</button>
 				{:else}
-					<p class="empty">Nessun risultato</p>
+					<p class="empty">No results</p>
 				{/each}
 			</div>
 		</div>

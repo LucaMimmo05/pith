@@ -17,8 +17,8 @@ const mock = {
 	},
 	async create_note(): Promise<RawNote> {
 		const all = load();
-		let id = 'Nuova nota';
-		for (let n = 2; all.some((x) => x.id === id); n++) id = `Nuova nota ${n}`;
+		let id = 'New note';
+		for (let n = 2; all.some((x) => x.id === id); n++) id = `New note ${n}`;
 		const note = { id, content: '', modified: now(), pinned: false };
 		store([...all, note]);
 		return note;
@@ -30,7 +30,7 @@ const mock = {
 		note.content = content;
 		note.modified = now();
 		const first = content.split('\n').find((l) => l.trim()) ?? '';
-		const title = first.replace(/^#+\s*/, '').trim().slice(0, 60) || 'Nuova nota';
+		const title = first.replace(/^#+\s*/, '').trim().slice(0, 60) || 'New note';
 		if (id.replace(/ \d+$/, '') !== title) {
 			let next = title;
 			for (let n = 2; all.some((x) => x.id === next); n++) next = `${title} ${n}`;

@@ -124,7 +124,7 @@
 					markdown({ base: markdownLanguage }),
 					syntaxHighlighting(highlight),
 					EditorView.lineWrapping,
-					placeholder('Scrivi qualcosa…'),
+					placeholder('Start writing…'),
 					decorations,
 					toggleTask,
 					theme,

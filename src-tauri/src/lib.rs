@@ -6,7 +6,7 @@ use std::{
 };
 use tauri::{Emitter, Manager, WindowEvent};
 
-const DEFAULT_TITLE: &str = "Nuova nota";
+const DEFAULT_TITLE: &str = "New note";
 
 #[derive(Serialize)]
 struct Note {
