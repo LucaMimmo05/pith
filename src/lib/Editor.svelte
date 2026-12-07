@@ -7,19 +7,24 @@
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 	import { syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language';
 	import { tags as t } from '@lezer/highlight';
+	import { autocompletion } from '@codemirror/autocomplete';
+	import type { CompletionContext } from '@codemirror/autocomplete';
 
 	let {
 		value,
 		onchange,
 		readonly = false,
 		autofocus = true,
-		tint = 'var(--faint)'
+		tint = 'var(--faint)',
+		tags = () => []
 	}: {
 		value: string;
 		onchange: (v: string) => void;
 		readonly?: boolean;
 		autofocus?: boolean;
 		tint?: string;
+		/** Existing tags (without the #), offered when you type # */
+		tags?: () => string[];
 	} = $props();
 
 	let host: HTMLDivElement;
@@ -29,10 +34,33 @@
 		view?.focus();
 	}
 
+	/** Replaces the document with text that changed on disk, keeping the cursor where it was. */
+	let applyingExternal = false;
+	export function setValue(next: string) {
+		if (!view || view.state.doc.toString() === next) return;
+		const head = Math.min(view.state.selection.main.head, next.length);
+		applyingExternal = true;
+		view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next }, selection: { anchor: head } });
+		applyingExternal = false;
+	}
+
 	// The ring in front of the title takes the colour of the note's first tag.
 	$effect(() => {
 		host?.style.setProperty('--c', tint);
 	});
+
+	// Typing # offers the tags already used in other notes.
+	function tagCompletions(ctx: CompletionContext) {
+		const m = ctx.matchBefore(/(?:^|\s)#[\p{L}\p{N}_-]*/u);
+		if (!m) return null;
+		const hash = m.text.lastIndexOf('#');
+		const typed = m.text.slice(hash + 1).toLowerCase();
+		const options = tags()
+			.filter((tag) => tag.toLowerCase().startsWith(typed) && tag.toLowerCase() !== typed)
+			.map((label) => ({ label, type: 'keyword' }));
+		if (!options.length) return null;
+		return { from: m.from + hash + 1, options, validFor: /^[\p{L}\p{N}_-]*$/u };
+	}
 
 	const taskRe = /^(\s*[-*+]\s)\[([ xX])\]/;
 	const tagRe = /(?:^|\s)(#[\p{L}\p{N}_-]+)/gu;
@@ -260,7 +288,19 @@
 		'.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
 			background: 'var(--selection) !important'
 		},
-		'.cm-placeholder': { color: 'var(--faint)' }
+		'.cm-placeholder': { color: 'var(--faint)' },
+		'.cm-tooltip': {
+			background: 'var(--raised)',
+			border: '1px solid var(--selected-line)',
+			borderRadius: '10px',
+			boxShadow: 'var(--shadow)',
+			overflow: 'hidden',
+			color: 'var(--text)'
+		},
+		'.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--sans)', fontSize: '13px', padding: '4px', maxHeight: '220px' },
+		'.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', borderRadius: '6px', lineHeight: '1.6' },
+		'.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--accent)', color: 'var(--accent-ink)' },
+		'.cm-completionLabel::before': { content: '"#"', opacity: '0.55' }
 	});
 
 	onMount(() => {
@@ -280,9 +320,10 @@
 					decorations,
 					hiddenMarks,
 					toggleTask,
+						autocompletion({ override: [tagCompletions], icons: false }),
 					theme,
 					EditorView.updateListener.of((u) => {
-						if (u.docChanged) onchange(u.state.doc.toString());
+						if (u.docChanged && !applyingExternal) onchange(u.state.doc.toString());
 					})
 				]
 			})

@@ -98,6 +98,7 @@
 
 	function onEdit(value: string) {
 		if (!selected || inTrash) return;
+		quiet();
 		selected.content = value;
 		selected.modified = Math.floor(Date.now() / 1000);
 		dirtyUid = selected.uid;
@@ -135,6 +136,46 @@
 		setTimeout(() => (toast = ''), 1600);
 	}
 
+	// ---- changes made outside Pith ----
+	// Our own writes pause the check for a moment so a half-finished save is never mistaken for an edit.
+	let quietUntil = 0;
+	const quiet = () => (quietUntil = Date.now() + 1500);
+
+	function merge(current: Note[], fresh: { id: string; content: string; modified: number; pinned: boolean }[]) {
+		const byId = new Map(current.map((n) => [n.id, n]));
+		let changed = fresh.length !== current.length;
+		const next = fresh.map((r) => {
+			const old = byId.get(r.id);
+			if (!old) {
+				changed = true;
+				return toNote(r);
+			}
+			if (old.content !== r.content || old.pinned !== r.pinned || old.modified !== r.modified) {
+				old.content = r.content;
+				old.pinned = r.pinned;
+				old.modified = r.modified;
+				changed = true;
+			}
+			return old;
+		});
+		return changed ? next : current;
+	}
+
+	async function refresh() {
+		if (!loaded || Date.now() < quietUntil || inflight > 0 || saveTimer !== undefined || dirtyUid !== null) return;
+		try {
+			const [fresh, gone] = await Promise.all([api.list(), api.trash()]);
+			if (Date.now() < quietUntil || inflight > 0 || saveTimer !== undefined || dirtyUid !== null) return;
+			const before = selected?.content;
+			notes = merge(notes, fresh);
+			trashed = merge(trashed, gone);
+			if (selectedUid !== null && !source.some((n) => n.uid === selectedUid)) selectedUid = listed[0]?.uid ?? null;
+			else if (selected && !inTrash && selected.content !== before) editor?.setValue(selected.content);
+		} catch {
+			// the folder may be briefly unavailable; try again on the next tick
+		}
+	}
+
 	// ---- navigation ----
 	async function select(uid: number | null) {
 		if (uid === selectedUid) return;
@@ -169,6 +210,7 @@
 
 	// ---- actions ----
 	async function newNote() {
+		quiet();
 		if (inTrash) await go('all');
 		await flush();
 		query = '';
@@ -186,6 +228,7 @@
 
 	async function togglePin() {
 		if (!selected || inTrash) return;
+		quiet();
 		await flush();
 		selected.pinned = !selected.pinned;
 		await api.pin(selected.id, selected.pinned);
@@ -193,6 +236,7 @@
 
 	async function moveToTrash() {
 		if (!selected || inTrash) return;
+		quiet();
 		await flush();
 		const gone = selected;
 		const idx = listed.findIndex((n) => n.uid === gone.uid);
@@ -264,6 +308,7 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
+		if (e.key === 'Escape' && e.defaultPrevented) return; // the editor used it (closing the tag list)
 		const mod = e.ctrlKey || e.metaKey;
 		const key = e.key.toLowerCase();
 		if (mod && key === 'k') {
@@ -331,7 +376,16 @@
 			if (await api.launchedWithNew()) await newNote();
 			else selectedUid = listed[0]?.uid ?? null;
 		})();
-		return () => unlisten.forEach((p) => p.then((f) => f()));
+		const poll = setInterval(() => {
+			if (document.visibilityState === 'visible') refresh();
+		}, 2000);
+		const onFocus = () => refresh();
+		window.addEventListener('focus', onFocus);
+		return () => {
+			clearInterval(poll);
+			window.removeEventListener('focus', onFocus);
+			unlisten.forEach((p) => p.then((f) => f()));
+		};
 	});
 </script>
 
@@ -466,7 +520,7 @@
 		<div class="editor">
 			{#if selected}
 				{#key selected.uid}
-					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} {tint} />
+					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} {tint} tags={() => tags.map(([t]) => t)} />
 				{/key}
 			{:else if loaded}
 				<div class="blank">
