@@ -16,7 +16,10 @@
 		keyboard:
 			'M4 5.5h12A1.5 1.5 0 0 1 17.5 7v6a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V7A1.5 1.5 0 0 1 4 5.5zM6 9h.01M9 9h.01M12 9h.01M15 9h.01M7 12h6',
 		chevron: 'M8 5l5 5-5 5',
-		close: 'M5.5 5.5l9 9M14.5 5.5l-9 9'
+		close: 'M5.5 5.5l9 9M14.5 5.5l-9 9',
+		plus: 'M10 4.5v11M4.5 10h11',
+		folder: 'M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.8 2H15.5A1.5 1.5 0 0 1 17 8.5v6a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-8z',
+		file: 'M5.5 3h6l4 4v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11.5 3v4h4M7.5 11h5M7.5 14h5'
 	};
 
 	let { name, size = 16 }: { name: keyof typeof paths | string; size?: number } = $props();

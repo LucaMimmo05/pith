@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { EditorState, RangeSetBuilder } from '@codemirror/state';
-	import { EditorView, keymap, drawSelection, placeholder, Decoration, ViewPlugin } from '@codemirror/view';
+	import { EditorView, keymap, drawSelection, placeholder, Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
 	import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 	import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -12,8 +12,15 @@
 		value,
 		onchange,
 		readonly = false,
-		autofocus = true
-	}: { value: string; onchange: (v: string) => void; readonly?: boolean; autofocus?: boolean } = $props();
+		autofocus = true,
+		tint = 'var(--faint)'
+	}: {
+		value: string;
+		onchange: (v: string) => void;
+		readonly?: boolean;
+		autofocus?: boolean;
+		tint?: string;
+	} = $props();
 
 	let host: HTMLDivElement;
 	let view: EditorView;
@@ -22,9 +29,38 @@
 		view?.focus();
 	}
 
-	const taskRe = /^(\s*[-*+]\s)\[([ xX])\]/;
+	// The ring in front of the title takes the colour of the note's first tag.
+	$effect(() => {
+		host?.style.setProperty('--c', tint);
+	});
 
-	// First line = title, checked tasks struck through, task boxes get a pointer cursor.
+	const taskRe = /^(\s*[-*+]\s)\[([ xX])\]/;
+	const tagRe = /(?:^|\s)(#[\p{L}\p{N}_-]+)/gu;
+
+	class CheckWidget extends WidgetType {
+		done: boolean;
+		constructor(done: boolean) {
+			super();
+			this.done = done;
+		}
+		eq(other: CheckWidget) {
+			return other.done === this.done;
+		}
+		toDOM() {
+			const el = document.createElement('span');
+			el.className = this.done ? 'cm-check done' : 'cm-check';
+			if (this.done) {
+				el.innerHTML =
+					'<svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10.5l3.5 3.5L15 6.5"/></svg>';
+			}
+			return el;
+		}
+		ignoreEvent() {
+			return false;
+		}
+	}
+
+	// Title line, checklist boxes and #tags.
 	function decorate(view: EditorView): DecorationSet {
 		const b = new RangeSetBuilder<Decoration>();
 		const doc = view.state.doc;
@@ -42,7 +78,11 @@
 				if (classes) b.add(line.from, line.from, Decoration.line({ class: classes }));
 				if (m) {
 					const s = line.from + m[1].length;
-					b.add(s, s + 3, Decoration.mark({ class: 'cm-task' }));
+					b.add(s, s + 3, Decoration.replace({ widget: new CheckWidget(m[2] !== ' ') }));
+				}
+				for (const tag of line.text.matchAll(tagRe)) {
+					const start = line.from + (tag.index ?? 0) + tag[0].length - tag[1].length;
+					b.add(start, start + tag[1].length, Decoration.mark({ class: 'cm-tag' }));
 				}
 			}
 		}
@@ -59,21 +99,21 @@
 				if (u.docChanged || u.viewportChanged) this.decorations = decorate(u.view);
 			}
 		},
-		{ decorations: (v) => v.decorations }
+		{
+			decorations: (v) => v.decorations,
+			provide: (plugin) => EditorView.atomicRanges.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none)
+		}
 	);
 
 	const toggleTask = EditorView.domEventHandlers({
 		mousedown(e, view) {
-			const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-			if (pos == null) return false;
-			const line = view.state.doc.lineAt(pos);
+			const box = e.target instanceof Element ? e.target.closest('.cm-check') : null;
+			if (!box) return false;
+			const line = view.state.doc.lineAt(view.posAtDOM(box));
 			const m = taskRe.exec(line.text);
 			if (!m) return false;
 			const start = line.from + m[1].length;
-			if (pos < start || pos > start + 3) return false;
-			view.dispatch({
-				changes: { from: start + 1, to: start + 2, insert: m[2] === ' ' ? 'x' : ' ' }
-			});
+			view.dispatch({ changes: { from: start + 1, to: start + 2, insert: m[2] === ' ' ? 'x' : ' ' } });
 			e.preventDefault();
 			return true;
 		}
@@ -97,18 +137,51 @@
 	const theme = EditorView.theme({
 		'&': { height: '100%', background: 'transparent', color: 'var(--text)' },
 		'&.cm-focused': { outline: 'none' },
-		'.cm-scroller': { fontFamily: 'var(--sans)', fontSize: '14px', lineHeight: '1.75', overflow: 'auto' },
+		'.cm-scroller': { fontFamily: 'var(--sans)', fontSize: '14px', lineHeight: '1.85', overflow: 'auto' },
 		'.cm-content': {
 			maxWidth: '880px',
-			padding: '8px 36px 45vh',
+			padding: '8px 44px 45vh',
 			caretColor: 'var(--accent)'
 		},
 		'.cm-line': { padding: '0' },
 		// Highlight spans set their own sizes; the title line must win over them.
-		'.cm-title, .cm-title span': { fontSize: '1.75rem !important', fontWeight: '700 !important', lineHeight: '1.3', letterSpacing: '-0.01em' },
-		'.cm-title': { paddingBottom: '10px' },
-		'.cm-line-done': { color: 'var(--muted)' },
-		'.cm-task': { cursor: 'pointer', color: 'var(--accent-text)', fontFamily: 'var(--mono)' },
+		'.cm-title, .cm-title span': {
+			fontFamily: 'var(--display) !important',
+			fontSize: '1.75rem !important',
+			fontWeight: '600 !important',
+			lineHeight: '1.3',
+			letterSpacing: '-0.01em'
+		},
+		'.cm-title': { position: 'relative', paddingBottom: '12px' },
+		// The pith: a ring with a dot at its core, in the colour of the note's first tag.
+		'.cm-title::before': {
+			content: '""',
+			position: 'absolute',
+			left: '-26px',
+			top: '12px',
+			width: '14px',
+			height: '14px',
+			boxSizing: 'border-box',
+			borderRadius: '50%',
+			border: '2px solid var(--c, var(--faint))',
+			background: 'radial-gradient(circle, var(--c, var(--faint)) 0 2.5px, transparent 3px)'
+		},
+		'.cm-line-done': { color: 'var(--muted)', textDecoration: 'line-through' },
+		'.cm-tag': { color: 'var(--accent-text)' },
+		'.cm-check': {
+			display: 'inline-grid',
+			placeItems: 'center',
+			width: '15px',
+			height: '15px',
+			boxSizing: 'border-box',
+			borderRadius: '4px',
+			border: '1.5px solid var(--faint)',
+			verticalAlign: '-2px',
+			cursor: 'pointer',
+			transition: 'background-color 0.12s, border-color 0.12s'
+		},
+		'.cm-check:hover': { borderColor: 'var(--accent)' },
+		'.cm-check.done': { background: 'var(--accent)', borderColor: 'var(--accent)', color: 'var(--accent-ink)' },
 		'.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
 		'.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
 			background: 'var(--selection) !important'

@@ -252,6 +252,17 @@ fn discard_note(id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens the notes folder in the file manager.
+#[tauri::command]
+fn open_notes_dir() -> Result<(), String> {
+    let dir = notes_dir()?;
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn hide_window(window: tauri::Window) {
     let _ = window.hide();
@@ -303,6 +314,7 @@ pub fn run() {
             delete_note,
             set_pinned,
             discard_note,
+            open_notes_dir,
             hide_window,
             launched_with_new,
             quit_app

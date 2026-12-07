@@ -3,7 +3,7 @@
 	import { api } from '$lib/api';
 	import Editor from '$lib/Editor.svelte';
 	import Icon from '$lib/Icon.svelte';
-	import { parse, search, snippet, type Note } from '$lib/notes';
+	import { parse, search, snippet, tagColour, type Note } from '$lib/notes';
 
 	type View = 'all' | 'pinned' | 'trash';
 
@@ -22,6 +22,8 @@
 	let toast = $state('');
 	let confirmPurge = $state(false);
 	let searchFocused = $state(false);
+	let notesDir = $state('~/Notes');
+	let status = $state<'saved' | 'saving'>('saved');
 
 	let editor = $state<ReturnType<typeof Editor>>();
 	let searchEl = $state<HTMLInputElement>();
@@ -37,6 +39,10 @@
 	const metas = $derived(new Map([...notes, ...trashed].map((n) => [n.uid, parse(n.content)])));
 	const selected = $derived(source.find((n) => n.uid === selectedUid) ?? null);
 	const selectedMeta = $derived(selected ? metas.get(selected.uid) : null);
+	const tint = $derived(tagColour(selectedMeta?.tags[0]));
+	const filePath = $derived(
+		selected ? `${notesDir}/${inTrash ? '.trash/' : ''}${selected.id}.md` : ''
+	);
 
 	const tags = $derived.by(() => {
 		const counts = new Map<string, number>();
@@ -68,17 +74,25 @@
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 	let chain: Promise<unknown> = Promise.resolve();
 	let dirtyUid: number | null = null;
+	let inflight = 0;
 
 	function queueSave(uid: number) {
-		chain = chain.then(async () => {
-			const n = notes.find((x) => x.uid === uid);
-			if (!n) return;
-			try {
-				n.id = await api.save(n.id, n.content);
-			} catch (e) {
-				console.error('save failed', e);
-			}
-		});
+		inflight++;
+		status = 'saving';
+		chain = chain
+			.then(async () => {
+				const n = notes.find((x) => x.uid === uid);
+				if (!n) return;
+				try {
+					n.id = await api.save(n.id, n.content);
+				} catch (e) {
+					console.error('save failed', e);
+				}
+			})
+			.finally(() => {
+				inflight--;
+				if (inflight === 0 && dirtyUid === null && saveTimer === undefined) status = 'saved';
+			});
 		return chain;
 	}
 
@@ -87,9 +101,11 @@
 		selected.content = value;
 		selected.modified = Math.floor(Date.now() / 1000);
 		dirtyUid = selected.uid;
+		status = 'saving';
 		clearTimeout(saveTimer);
 		const uid = selected.uid;
 		saveTimer = setTimeout(() => {
+			saveTimer = undefined;
 			dirtyUid = null;
 			queueSave(uid);
 		}, 400);
@@ -97,6 +113,7 @@
 
 	async function flush() {
 		clearTimeout(saveTimer);
+		saveTimer = undefined;
 		if (dirtyUid !== null) {
 			const uid = dirtyUid;
 			dirtyUid = null;
@@ -297,6 +314,10 @@
 			sidebarOpen = saved.sidebarOpen ?? true;
 			listOpen = saved.listOpen ?? true;
 		} catch {}
+		api
+			.path('x')
+			.then((p) => (notesDir = p.replace(/\/x\.md$/, '').replace(/^\/home\/[^/]+/, '~')))
+			.catch(() => {});
 		const unlisten: Promise<() => void>[] = [
 			api.on('new-note', newNote),
 			api.on('window-hidden', () => {
@@ -316,10 +337,11 @@
 
 <svelte:window onkeydown={onKey} onclick={onWindowClick} />
 
-<div class="app" style:grid-template-columns="{sidebarOpen ? '212px' : '0px'} {listOpen ? '300px' : '0px'} minmax(0, 1fr)">
+<div class="app" style:grid-template-columns="{sidebarOpen ? '220px' : '0px'} {listOpen ? '312px' : '0px'} minmax(0, 1fr)">
 	<aside class="sidebar" class:closed={!sidebarOpen} aria-label="Navigation">
-		<div class="brand"><img src="/icon.svg" alt="" width="22" height="22" /><span>Pith</span></div>
+		<div class="brand"><img src="/icon.svg" alt="" width="24" height="24" /><span class="display">Pith</span></div>
 		<nav>
+			<div class="group first">Library</div>
 			<button class="nav" class:on={view === 'all' && !tagFilter} onclick={() => go('all')}>
 				<Icon name="note" /><span class="grow">All notes</span><span class="count">{notes.length}</span>
 			</button>
@@ -333,44 +355,53 @@
 			{#if tags.length}
 				<div class="group">Tags</div>
 				{#each tags as [tag, count] (tag)}
-					<button class="nav tag" class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
-						<span class="hash">#</span><span class="grow">{tag}</span><span class="count">{count}</span>
+					<button class="nav" class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
+						<span class="mk" style:--c={tagColour(tag)}></span><span class="grow ell">{tag}</span><span class="count">{count}</span>
 					</button>
 				{/each}
 			{/if}
 		</nav>
 		<div class="foot">
-			<button class="nav" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Keyboard shortcuts</span></button>
-			<div class="path">~/Notes</div>
+			<button class="nav" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>
+			<button class="nav" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>
 		</div>
 	</aside>
 
 	<section class="list" class:closed={!listOpen} aria-label="Notes">
+		<div class="tools">
+			<label class="search">
+				<Icon name="search" size={15} />
+				<input
+					bind:this={searchEl}
+					bind:value={query}
+					onkeydown={onSearchKey}
+					onfocus={() => (searchFocused = true)}
+					onblur={() => (searchFocused = false)}
+					placeholder="Search"
+					aria-label="Search all notes and tags"
+					spellcheck="false"
+					autocomplete="off"
+				/>
+				{#if !query && !searchFocused}<kbd>Ctrl K</kbd>{/if}
+			</label>
+			<button class="add" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}><Icon name="plus" size={17} /></button>
+		</div>
 		<header>
+			<h2 class="display">{heading}</h2>
 			<button class="icon" title="Toggle sidebar" aria-label="Toggle sidebar" onclick={() => togglePanel('sidebar')}><Icon name="panel" /></button>
-			<h2>{heading}</h2>
-			<button class="icon" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}><Icon name="compose" /></button>
 		</header>
-		<label class="search">
-			<Icon name="search" size={15} />
-			<input
-				bind:this={searchEl}
-				bind:value={query}
-				onkeydown={onSearchKey}
-				onfocus={() => (searchFocused = true)}
-				onblur={() => (searchFocused = false)}
-				placeholder="Search all notes and tags"
-				spellcheck="false"
-				autocomplete="off"
-			/>
-		</label>
 		<div class="scroll">
 			{#each listed as n (n.uid)}
 				{@const m = metas.get(n.uid)}
+				{@const colour = tagColour(m?.tags[0])}
 				<button class="note" class:on={n.uid === selectedUid} onclick={() => select(n.uid)}>
-					<span class="title">{m?.title}</span>
+					<span class="mk" style:--c={colour}></span>
+					<span class="body">
+						<span class="title">{m?.title}</span>
+						<span class="prev">{query.trim() ? snippet(n.content, query) : m?.preview || 'No additional text'}</span>
+						{#if m?.tags.length}<span class="chip" style:--c={colour}>{m.tags[0]}</span>{/if}
+					</span>
 					{#if n.pinned && !inTrash}<span class="pin" title="Pinned"><Icon name="pin" size={13} /></span>{/if}
-					<span class="prev">{query.trim() ? snippet(n.content, query) : m?.preview || 'No additional text'}</span>
 				</button>
 			{/each}
 			{#if loaded && !listed.length}
@@ -388,6 +419,9 @@
 	<main class="pane">
 		<div class="bar">
 			<button class="icon" title="Toggle note list" aria-label="Toggle note list" onclick={() => togglePanel('list')}><Icon name="panel" /></button>
+			{#if selected}
+				<button class="file" title="Copy file path" onclick={() => copyText(filePath, 'Path copied')}><Icon name="file" size={14} /><span>{filePath}</span></button>
+			{/if}
 			<span class="grow"></span>
 			{#if selected && inTrash}
 				<span class="badge">In trash</span>
@@ -396,11 +430,14 @@
 					<Icon name="trash" size={15} />{confirmPurge ? 'Click again to delete' : 'Delete forever'}
 				</button>
 			{:else if selected}
-				<button class="icon" class:open={menu === 'more'} data-pop title="More" aria-label="More actions" aria-expanded={menu === 'more'} onclick={() => (menu = menu === 'more' ? null : 'more')}>
-					<Icon name="more" />
+				<button class="icon" class:lit={selected.pinned} title="Pin to top (Ctrl+Shift+P)" aria-label="Pin to top" aria-pressed={selected.pinned} onclick={togglePin}>
+					<Icon name="pin" />
 				</button>
 				<button class="icon" class:open={menu === 'info'} data-pop title="Note info" aria-label="Note info" aria-expanded={menu === 'info'} onclick={() => (menu = menu === 'info' ? null : 'info')}>
 					<Icon name="info" />
+				</button>
+				<button class="icon" class:open={menu === 'more'} data-pop title="More" aria-label="More actions" aria-expanded={menu === 'more'} onclick={() => (menu = menu === 'more' ? null : 'more')}>
+					<Icon name="more" />
 				</button>
 			{/if}
 		</div>
@@ -411,7 +448,7 @@
 					<span>Pin to top</span><span class="box" class:checked={selected.pinned}>{#if selected.pinned}<Icon name="check" size={13} />{/if}</span>
 				</button>
 				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
-				<button role="menuitem" onclick={async () => copyText(await api.path(selected.id), 'Path copied')}><span>Copy file path</span><Icon name="copy" size={15} /></button>
+				<button role="menuitem" onclick={() => copyText(filePath, 'Path copied')}><span>Copy file path</span><Icon name="copy" size={15} /></button>
 				<div class="sep"></div>
 				<button role="menuitem" class="danger" onclick={moveToTrash}><span>Move to trash</span><Icon name="trash" size={15} /></button>
 			</div>
@@ -421,7 +458,7 @@
 					<dt>Words</dt><dd>{words}</dd>
 					<dt>Characters</dt><dd>{selected.content.length}</dd>
 					<dt>Modified</dt><dd>{new Date(selected.modified * 1000).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</dd>
-					<dt>File</dt><dd class="file">{selected.id}.md</dd>
+					<dt>File</dt><dd class="ell">{selected.id}.md</dd>
 				</dl>
 			</div>
 		{/if}
@@ -429,7 +466,7 @@
 		<div class="editor">
 			{#if selected}
 				{#key selected.uid}
-					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} />
+					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} {tint} />
 				{/key}
 			{:else if loaded}
 				<div class="blank">
@@ -439,12 +476,10 @@
 			{/if}
 		</div>
 
-		<footer class="crumbs">
-			<span>{heading}</span>
-			{#if selected}
-				<Icon name="chevron" size={13} /><span class="current">{selectedMeta?.title}</span>
-				<span class="grow"></span><span>{words} {words === 1 ? 'word' : 'words'}</span>
-			{/if}
+		<footer class="status">
+			{#if selected && !inTrash}<span>{status === 'saving' ? 'Saving…' : 'Saved'}</span>{/if}
+			<span class="grow"></span>
+			{#if selected}<span>{words} {words === 1 ? 'word' : 'words'}</span>{/if}
 		</footer>
 	</main>
 </div>
@@ -454,7 +489,7 @@
 	<div class="overlay" onclick={() => (showKeys = false)}>
 		<div class="dialog" role="dialog" tabindex="-1" aria-label="Keyboard shortcuts" onclick={(e) => e.stopPropagation()}>
 			<header>
-				<h3>Keyboard shortcuts</h3>
+				<h3 class="display">Keyboard shortcuts</h3>
 				<button class="icon" aria-label="Close" onclick={() => (showKeys = false)}><Icon name="close" /></button>
 			</header>
 			<dl class="keys">
@@ -481,6 +516,34 @@
 		flex: 1;
 		min-width: 0;
 	}
+	.ell {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.display {
+		font-family: var(--display);
+		font-weight: 600;
+	}
+
+	/* the pith: a ring with a dot at its core, in a tag's colour */
+	.mk {
+		--c: var(--faint);
+		width: 12px;
+		height: 12px;
+		border-radius: 50%;
+		border: 1.5px solid var(--c);
+		display: grid;
+		place-items: center;
+		flex: none;
+	}
+	.mk::after {
+		content: '';
+		width: 4px;
+		height: 4px;
+		border-radius: 50%;
+		background: var(--c);
+	}
 
 	/* shared controls */
 	.icon {
@@ -497,6 +560,9 @@
 		background: var(--hover);
 		color: var(--text);
 	}
+	.icon.lit {
+		color: var(--accent);
+	}
 	.icon:active {
 		transform: scale(0.94);
 		background: var(--press);
@@ -508,7 +574,7 @@
 		border-right: 1px solid var(--line);
 		display: flex;
 		flex-direction: column;
-		padding: 14px 10px 10px;
+		padding: 16px 10px 10px;
 		min-width: 0;
 		min-height: 0;
 		overflow: hidden;
@@ -522,9 +588,8 @@
 		display: flex;
 		align-items: center;
 		gap: 9px;
-		padding: 2px 10px 16px;
-		font-weight: 700;
-		font-size: 14.5px;
+		padding: 0 10px 8px;
+		font-size: 17px;
 		letter-spacing: -0.01em;
 		white-space: nowrap;
 	}
@@ -532,6 +597,14 @@
 		flex: 1;
 		overflow-y: auto;
 		min-height: 0;
+	}
+	.group {
+		margin: 20px 10px 6px;
+		font-size: 12px;
+		color: var(--muted);
+	}
+	.group.first {
+		margin-top: 14px;
 	}
 	.nav {
 		width: 100%;
@@ -556,40 +629,34 @@
 		background: var(--press);
 	}
 	.nav.on {
-		background: var(--selected);
+		background: var(--accent);
+		color: var(--accent-ink);
 	}
 	.nav.on :global(svg) {
-		color: var(--text);
+		color: var(--accent-ink);
+	}
+	.nav .mk {
+		margin: 0 2px;
+	}
+	.nav.on .mk {
+		border-color: var(--accent-ink);
+	}
+	.nav.on .mk::after {
+		background: var(--accent-ink);
 	}
 	.count {
 		color: var(--muted);
 		font-size: 12px;
 		font-variant-numeric: tabular-nums;
 	}
-	.group {
-		margin: 18px 10px 6px;
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--muted);
-	}
-	.tag .hash {
-		width: 16px;
-		text-align: center;
-		color: var(--faint);
-	}
-	.tag .grow {
-		overflow: hidden;
-		text-overflow: ellipsis;
+	.nav.on .count {
+		color: var(--accent-ink);
+		opacity: 0.7;
 	}
 	.foot {
 		border-top: 1px solid var(--line);
 		padding-top: 8px;
 		margin-top: 8px;
-	}
-	.path {
-		padding: 4px 10px 0;
-		font-size: 12px;
-		color: var(--faint);
 	}
 
 	/* list */
@@ -602,32 +669,25 @@
 		min-height: 0;
 		overflow: hidden;
 	}
-	.list header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		height: 48px;
-		padding: 0 10px;
-		flex: none;
-	}
-	h2 {
-		margin: 0;
-		font-size: 13.5px;
-		font-weight: 600;
-		white-space: nowrap;
-	}
-	.search {
+	.tools {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		margin: 0 12px 8px;
-		height: 34px;
-		padding: 0 11px;
-		border-radius: 9px;
-		background: var(--bg);
-		border: 1px solid var(--line);
-		color: var(--muted);
+		padding: 14px 12px 0;
 		flex: none;
+	}
+	.search {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		height: 34px;
+		padding: 0 10px 0 12px;
+		border-radius: 17px;
+		background: var(--field);
+		border: 1px solid transparent;
+		color: var(--muted);
 		transition: border-color 0.12s;
 	}
 	.search:focus-within {
@@ -645,6 +705,44 @@
 	.search input::placeholder {
 		color: var(--muted);
 	}
+	.search kbd {
+		font-family: var(--sans);
+		font-size: 11px;
+		padding: 1px 6px;
+		border-radius: 5px;
+		background: var(--press);
+		color: var(--muted);
+	}
+	.add {
+		display: grid;
+		place-items: center;
+		width: 34px;
+		height: 34px;
+		border-radius: 50%;
+		background: var(--accent);
+		color: var(--accent-ink);
+		flex: none;
+	}
+	.add:hover {
+		filter: brightness(1.07);
+	}
+	.add:active {
+		transform: scale(0.94);
+	}
+	.list header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 14px 8px 8px 18px;
+		flex: none;
+	}
+	h2 {
+		margin: 0;
+		font-size: 22px;
+		letter-spacing: -0.01em;
+		color: var(--muted);
+		white-space: nowrap;
+	}
 	.scroll {
 		flex: 1;
 		min-height: 0;
@@ -654,22 +752,33 @@
 	.note {
 		position: relative;
 		width: 100%;
-		display: block;
+		display: flex;
+		gap: 10px;
 		text-align: left;
-		padding: 10px 12px;
-		border-radius: 9px;
+		padding: 11px 12px;
+		border-radius: 10px;
 		margin-bottom: 2px;
+		border: 1px solid transparent;
+	}
+	.note .mk {
+		margin-top: 3px;
 	}
 	.note:hover {
 		background: var(--hover);
 	}
 	.note.on {
 		background: var(--selected);
+		border-color: var(--selected-line);
+	}
+	.body {
+		min-width: 0;
+		flex: 1;
 	}
 	.title {
 		display: block;
-		font-weight: 600;
-		padding-right: 18px;
+		font-weight: 500;
+		font-size: 13.5px;
+		padding-right: 16px;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -685,11 +794,21 @@
 		line-height: 1.45;
 		color: var(--muted);
 	}
+	.chip {
+		--c: var(--faint);
+		display: inline-block;
+		margin-top: 7px;
+		padding: 1px 8px;
+		border-radius: 6px;
+		font-size: 11.5px;
+		color: var(--c);
+		background: color-mix(in srgb, var(--c) 16%, transparent);
+	}
 	.pin {
 		position: absolute;
-		top: 11px;
-		right: 11px;
-		color: var(--green);
+		top: 12px;
+		right: 12px;
+		color: var(--accent);
 		display: grid;
 	}
 	.empty {
@@ -714,13 +833,35 @@
 		gap: 4px;
 		height: 48px;
 		padding: 0 12px;
-		border-bottom: 1px solid var(--line);
 		flex: none;
+	}
+	.file {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		min-width: 0;
+		height: 26px;
+		margin-left: 6px;
+		padding: 0 10px;
+		border-radius: 7px;
+		background: var(--hover);
+		color: var(--muted);
+		font-family: var(--mono);
+		font-size: 11.5px;
+	}
+	.file span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.file:hover {
+		background: var(--press);
+		color: var(--text);
 	}
 	.editor {
 		flex: 1;
 		min-height: 0;
-		padding-top: 22px;
+		padding-top: 16px;
 	}
 	.badge {
 		font-size: 12px;
@@ -750,28 +891,17 @@
 		background: var(--red);
 		color: #fff;
 	}
-	.crumbs {
+	.status {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		height: 40px;
-		padding: 0 18px;
+		height: 38px;
+		padding: 0 20px;
 		border-top: 1px solid var(--line);
 		color: var(--muted);
-		font-size: 12.5px;
+		font-size: 12px;
 		flex: none;
 		white-space: nowrap;
-	}
-	.crumbs .current {
-		color: var(--text);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		min-width: 0;
-		flex: 0 1 auto;
-	}
-	.crumbs :global(svg) {
-		color: var(--faint);
-		flex: none;
 	}
 	.blank {
 		height: 100%;
@@ -789,10 +919,10 @@
 		color: var(--accent-ink);
 		padding: 8px 16px;
 		border-radius: 9px;
-		font-weight: 600;
+		font-weight: 500;
 	}
 	.primary:hover {
-		filter: brightness(1.08);
+		filter: brightness(1.07);
 	}
 	.primary:active {
 		transform: scale(0.97);
@@ -846,11 +976,11 @@
 		border: 1.5px solid var(--faint);
 	}
 	.box.checked {
-		background: var(--green);
-		border-color: var(--green);
+		background: var(--accent);
+		border-color: var(--accent);
 	}
 	.box.checked :global(svg) {
-		color: #fff;
+		color: var(--accent-ink);
 	}
 	.info dl {
 		display: grid;
@@ -865,11 +995,6 @@
 	.info dd {
 		margin: 0;
 		text-align: right;
-	}
-	.info .file {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	/* shortcuts dialog */
@@ -897,7 +1022,7 @@
 	}
 	h3 {
 		margin: 0;
-		font-size: 14px;
+		font-size: 16px;
 	}
 	.keys {
 		display: grid;

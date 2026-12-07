@@ -56,3 +56,13 @@ export function snippet(content: string, query: string): string {
 	if (i < 0) return parse(content).preview;
 	return (i > 30 ? '…' : '') + flat.slice(Math.max(0, i - 30), i + 90);
 }
+
+// A stable colour for each tag, picked from a quiet palette that never uses the accent yellow.
+const tagColours = ['#8fc467', '#6fa7e8', '#b7a2e6', '#e58f6a', '#5fbfb3', '#e287b2'];
+
+export function tagColour(tag: string | undefined): string {
+	if (!tag) return 'var(--faint)';
+	let h = 0;
+	for (const ch of tag) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+	return tagColours[h % tagColours.length];
+}

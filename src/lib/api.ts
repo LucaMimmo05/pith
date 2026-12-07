@@ -78,6 +78,7 @@ const mock = {
 	async launched_with_new() {
 		return false;
 	},
+	async open_notes_dir() {},
 	async hide_window() {},
 	async quit_app() {}
 };
@@ -100,6 +101,7 @@ export const api = {
 	path: (id: string) => call<string>('note_file_path', { id }),
 	pin: (id: string, pinned: boolean) => call<void>('set_pinned', { id, pinned }),
 	launchedWithNew: () => call<boolean>('launched_with_new'),
+	openFolder: () => call<void>('open_notes_dir'),
 	hide: () => call<void>('hide_window'),
 	quit: () => call<void>('quit_app'),
 	on: async (event: string, handler: () => void): Promise<() => void> =>

@@ -1,49 +1,55 @@
+@import '@fontsource/nunito/latin-600.css';
+
 :root {
 	--sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'Ubuntu', sans-serif;
+	--display: 'Nunito', var(--sans);
 	--mono: 'JetBrains Mono', 'Ubuntu Mono', ui-monospace, 'SFMono-Regular', monospace;
 
-	/* dark is the default look */
-	--sidebar: #1d1e21;
-	--list: #232428;
-	--bg: #1b1c1f;
-	--raised: #292b30;
-	--text: #e7e8eb;
-	--muted: #8e9198;
-	--faint: #5f626a;
-	--line: #2d2f34;
+	/* warm graphite, dark by default; the yellow is the logo's */
+	--sidebar: #1f1e1c;
+	--list: #2a2927;
+	--bg: #31302d;
+	--raised: #383733;
+	--text: #eceae6;
+	--muted: #8b8982;
+	--faint: #68655f;
+	--line: #3a3835;
 	--hover: rgba(255, 255, 255, 0.05);
 	--press: rgba(255, 255, 255, 0.09);
-	--selected: #34373d;
-	--accent: #e8a93e;
-	--accent-text: #e8a93e;
+	--selected: #363532;
+	--selected-line: #484642;
+	--field: #3b3935;
+	--accent: #f2c14e;
+	--accent-text: #f2c14e;
 	--accent-ink: #231a05;
-	--green: #3bb56c;
-	--red: #e5595c;
-	--selection: rgba(232, 169, 62, 0.28);
-	--code-bg: rgba(255, 255, 255, 0.08);
+	--green: #8fc467;
+	--red: #ee6b66;
+	--selection: rgba(242, 193, 78, 0.26);
+	--code-bg: rgba(255, 255, 255, 0.09);
 	--shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
 	color-scheme: dark;
 }
 
 @media (prefers-color-scheme: light) {
 	:root {
-		--sidebar: #f2f1ee;
-		--list: #f8f7f5;
+		--sidebar: #f1efea;
+		--list: #f7f5f1;
 		--bg: #ffffff;
 		--raised: #ffffff;
-		--text: #1f2023;
-		--muted: #75777e;
-		--faint: #b2b4ba;
-		--line: #e6e4df;
+		--text: #1f1e1c;
+		--muted: #76736c;
+		--faint: #b5b2aa;
+		--line: #e6e3dc;
 		--hover: rgba(0, 0, 0, 0.045);
 		--press: rgba(0, 0, 0, 0.08);
-		--selected: #e6e4de;
-		--accent: #d98f0e;
-		--accent-text: #a96f08;
-		--accent-ink: #231a05;
-		--green: #1f9d55;
+		--selected: #ffffff;
+		--selected-line: #ddd9d0;
+		--field: #e9e6df;
+		--accent: #f2c14e;
+		--accent-text: #946400;
+		--green: #3f8f3a;
 		--red: #d6393d;
-		--selection: rgba(232, 169, 62, 0.35);
+		--selection: rgba(242, 193, 78, 0.38);
 		--code-bg: rgba(0, 0, 0, 0.06);
 		--shadow: 0 14px 40px rgba(0, 0, 0, 0.18);
 		color-scheme: light;
