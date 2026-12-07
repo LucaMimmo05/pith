@@ -8,7 +8,7 @@ export type Settings = {
 
 const KEY = 'pith-settings';
 export const defaults: Settings = { theme: 'system', size: 'medium', trashDays: 0, sort: 'modified' };
-const sizes = { small: '13px', medium: '14px', large: '16px' };
+const sizes = { small: '12px', medium: '14px', large: '18px' };
 
 export function loadSettings(): Settings {
 	try {

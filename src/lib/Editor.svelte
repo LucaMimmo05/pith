@@ -584,7 +584,7 @@
 		// Highlight spans set their own sizes; the title line must win over them.
 		'.cm-title, .cm-title span': {
 			fontFamily: 'var(--display) !important',
-			fontSize: '1.75rem !important',
+			fontSize: 'calc(var(--editor-size, 14px) * 1.7) !important',
 			fontWeight: '600 !important',
 			lineHeight: '1.3',
 			letterSpacing: '-0.01em'
