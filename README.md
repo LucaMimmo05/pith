@@ -16,10 +16,14 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 ## Features
 
 - Three-column layout: tags, note list, editor.
-- Markdown that formats as you type, with clickable checklists.
+- Markdown that formats as you type: the symbols hide except on the line you are editing, and checklists are clickable.
 - The first line is the title, and the file is named after it.
-- `#tags`, pinned notes, and a trash folder at `~/Notes/.trash`.
-- Instant search with `Ctrl+K`.
+- `#tags` with autocomplete, pinned notes, and a trash folder at `~/Notes/.trash`.
+- `[[Links]]` between notes: type `[[` to pick a note, `Ctrl+click` to open it (or create it).
+- Paste or drop images; they are stored in `~/Notes/attachments`.
+- Instant search across notes with `Ctrl+K`, and find in the open note with `Ctrl+F`.
+- Edits made by other programs show up on their own, so syncing the folder just works.
+- Export a note as HTML, and choose any folder for your notes.
 - Light and dark theme, following your system.
 - Small and fast: a ~6 MB native binary (Tauri), no Electron.
 
@@ -28,7 +32,7 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 Download the `.deb` from the [latest release](https://github.com/LucaMimmo05/pith/releases/latest):
 
 ```bash
-sudo apt install ./pith_0.4.0_amd64.deb
+sudo apt install ./pith_0.5.0_amd64.deb
 ```
 
 Or [build it yourself](#development).
