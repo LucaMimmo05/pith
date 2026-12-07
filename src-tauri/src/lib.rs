@@ -475,6 +475,12 @@ fn show_main(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The window's app id has to match the .desktop file, or the dock shows a generic gear icon.
+    #[cfg(target_os = "linux")]
+    {
+        gtk::glib::set_prgname(Some("io.github.lucamimmo05.pith"));
+        gtk::glib::set_application_name("Pith");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_main(app);
