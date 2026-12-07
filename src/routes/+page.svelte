@@ -3,6 +3,7 @@
 	import { api } from '$lib/api';
 	import Editor from '$lib/Editor.svelte';
 	import Icon from '$lib/Icon.svelte';
+	import { marked } from 'marked';
 	import { parse, search, snippet, tagColour, type Note } from '$lib/notes';
 
 	type View = 'all' | 'pinned' | 'trash';
@@ -17,7 +18,13 @@
 
 	let sidebarOpen = $state(true);
 	let listOpen = $state(true);
-	let menu = $state<'more' | 'info' | null>(null);
+	let menu = $state<'more' | 'info' | 'tag' | null>(null);
+	let tagInput = $state('');
+	let tagEl = $state<HTMLInputElement>();
+	let showFolder = $state(false);
+	let folderInput = $state('');
+	let folderError = $state('');
+	let folderPath = $state('');
 	let showKeys = $state(false);
 	let toast = $state('');
 	let confirmPurge = $state(false);
@@ -173,6 +180,102 @@
 			else if (selected && !inTrash && selected.content !== before) editor?.setValue(selected.content);
 		} catch {
 			// the folder may be briefly unavailable; try again on the next tick
+		}
+	}
+
+	// ---- tags, links, export, folder ----
+	const existingTags = $derived(
+		tags.map(([t]) => t).filter((t) => !selectedMeta?.tags.some((x) => x.toLowerCase() === t.toLowerCase()))
+	);
+
+	async function openTagMenu() {
+		tagInput = '';
+		menu = 'tag';
+		await tick();
+		tagEl?.focus();
+	}
+
+	function addTag(raw: string) {
+		const tag = raw.trim().replace(/^#+/, '').replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
+		if (!tag || !selected || inTrash) return;
+		menu = null;
+		editor?.addTag(tag);
+	}
+
+	async function openByTitle(title: string) {
+		const key = title.toLowerCase();
+		const hit = notes.find((n) => (metas.get(n.uid)?.title ?? n.id).toLowerCase() === key || n.id.toLowerCase() === key);
+		if (hit) return select(hit.uid);
+		// A link to a note that doesn't exist yet creates it.
+		await flush();
+		const created = toNote(await api.create());
+		created.content = `# ${title}\n\n`;
+		const prev = selectedUid;
+		notes = [created, ...notes];
+		selectedUid = created.uid;
+		quiet();
+		await queueSave(created.uid);
+		await dropIfEmpty(prev);
+		say('Note created');
+	}
+
+	const escapeHtml = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+	async function exportHtml() {
+		if (!selected) return;
+		menu = null;
+		const title = metas.get(selected.uid)?.title ?? selected.id;
+		let body = marked.parse(selected.content, { async: false, gfm: true }) as string;
+		// Pasted images are embedded so the file stands on its own.
+		for (const path of new Set([...body.matchAll(/src="(attachments\/[^"]+)"/g)].map((m) => m[1]))) {
+			try {
+				body = body.split(`src="${path}"`).join(`src="${await api.attachment(path)}"`);
+			} catch {}
+		}
+		const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+body{font:16px/1.7 system-ui,-apple-system,'Segoe UI',Ubuntu,sans-serif;color:#1f1e1c;max-width:720px;margin:48px auto;padding:0 24px}
+h1,h2,h3{line-height:1.3}h1{font-size:2rem}a{color:#946400}img{max-width:100%;border-radius:10px}
+code{background:#f1efea;padding:.1em .35em;border-radius:4px;font-size:.92em}pre{background:#f1efea;padding:14px;border-radius:10px;overflow:auto}pre code{background:none;padding:0}
+blockquote{margin:0;padding-left:16px;border-left:3px solid #f2c14e;color:#76736c}
+</style></head><body>
+${body}
+</body></html>`;
+		try {
+			const path = await api.exportNote(title, 'html', html);
+			say(`Saved to ${path.replace(/^\/home\/[^/]+/, '~')}`);
+		} catch {
+			say('Could not export');
+		}
+	}
+
+	async function openFolderDialog() {
+		folderInput = folderPath || notesDir;
+		folderError = '';
+		showFolder = true;
+		await tick();
+	}
+
+	async function changeFolder() {
+		folderError = '';
+		try {
+			await flush();
+			await dropIfEmpty(selectedUid);
+			const dir = await api.setNotesDir(folderInput);
+			folderPath = dir;
+			notesDir = dir.replace(/^\/home\/[^/]+/, '~');
+			notes = (await api.list()).map(toNote);
+			trashed = (await api.trash()).map(toNote);
+			view = 'all';
+			tagFilter = null;
+			query = '';
+			selectedUid = listed[0]?.uid ?? null;
+			showFolder = false;
+			say('Notes folder changed');
+		} catch (e) {
+			folderError = String(e);
 		}
 	}
 
@@ -332,6 +435,7 @@
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			if (showKeys) showKeys = false;
+			else if (showFolder) showFolder = false;
 			else if (menu) menu = null;
 			else if (searchFocused && query) query = '';
 			else if (searchFocused) editor?.focus();
@@ -363,8 +467,11 @@
 			listOpen = saved.listOpen ?? true;
 		} catch {}
 		api
-			.path('x')
-			.then((p) => (notesDir = p.replace(/\/x\.md$/, '').replace(/^\/home\/[^/]+/, '~')))
+			.notesDir()
+			.then((p) => {
+				folderPath = p;
+				notesDir = p.replace(/^\/home\/[^/]+/, '~');
+			})
 			.catch(() => {});
 		const unlisten: Promise<() => void>[] = [
 			api.on('new-note', newNote),
@@ -420,6 +527,7 @@
 		</nav>
 		<div class="foot">
 			<button class="nav" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>
+			<button class="nav" onclick={openFolderDialog}><Icon name="sliders" /><span class="grow">Change folder</span></button>
 			<button class="nav" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>
 		</div>
 	</aside>
@@ -504,10 +612,25 @@
 				<button role="menuitemcheckbox" aria-checked={selected.pinned} onclick={togglePin}>
 					<span>Pin to top</span><span class="box" class:checked={selected.pinned}>{#if selected.pinned}<Icon name="check" size={13} />{/if}</span>
 				</button>
+				<button role="menuitem" onclick={openTagMenu}><span>Add tag</span><Icon name="hash" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
+				<button role="menuitem" onclick={exportHtml}><span>Export as HTML</span><Icon name="file" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(filePath, 'Path copied')}><span>Copy file path</span><Icon name="copy" size={15} /></button>
 				<div class="sep"></div>
 				<button role="menuitem" class="danger" onclick={moveToTrash}><span>Move to trash</span><Icon name="trash" size={15} /></button>
+			</div>
+		{:else if menu === 'tag' && selected}
+			<div class="popover tagpop" data-pop>
+				<form onsubmit={(e) => { e.preventDefault(); addTag(tagInput); }}>
+					<input bind:this={tagEl} bind:value={tagInput} placeholder="Tag name" aria-label="Tag name" spellcheck="false" autocomplete="off" />
+				</form>
+				{#if existingTags.length}
+					<div class="chips">
+						{#each existingTags.filter((t) => t.toLowerCase().includes(tagInput.trim().replace(/^#/, '').toLowerCase())) as t (t)}
+							<button type="button" class="tagchip" style:--c={tagColour(t)} onclick={() => addTag(t)}>{t}</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		{:else if menu === 'info' && selected}
 			<div class="popover info" data-pop>
@@ -523,7 +646,7 @@
 		<div class="editor">
 			{#if selected}
 				{#key selected.uid}
-					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} {tint} tags={() => tags.map(([t]) => t)} />
+					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} {tint} tags={() => tags.map(([t]) => t)} titles={() => notes.map((n) => metas.get(n.uid)?.title ?? n.id)} onopen={openByTitle} />
 				{/key}
 			{:else if loaded}
 				<div class="blank">
@@ -553,11 +676,33 @@
 				<dt>New note</dt><dd><kbd>Ctrl</kbd><kbd>N</kbd></dd>
 				<dt>Search all notes</dt><dd><kbd>Ctrl</kbd><kbd>K</kbd></dd>
 				<dt>Find in this note</dt><dd><kbd>Ctrl</kbd><kbd>F</kbd></dd>
+				<dt>Open a [[link]]</dt><dd><kbd>Ctrl</kbd><kbd>Click</kbd></dd>
 				<dt>Pin or unpin</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dd>
 				<dt>Hide the window</dt><dd><kbd>Esc</kbd></dd>
 				<dt>Quit Pith</dt><dd><kbd>Ctrl</kbd><kbd>Q</kbd></dd>
 				<dt>This list</dt><dd><kbd>Ctrl</kbd><kbd>/</kbd></dd>
 			</dl>
+		</div>
+	</div>
+{/if}
+
+{#if showFolder}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="overlay" onclick={() => (showFolder = false)}>
+		<div class="dialog" role="dialog" tabindex="-1" aria-label="Notes folder" onclick={(e) => e.stopPropagation()}>
+			<header>
+				<h3 class="display">Notes folder</h3>
+				<button class="icon" aria-label="Close" onclick={() => (showFolder = false)}><Icon name="close" /></button>
+			</header>
+			<form class="folder" onsubmit={(e) => { e.preventDefault(); changeFolder(); }}>
+				<p>Pith reads and writes plain Markdown files in this folder. It is created if it doesn't exist, and your notes in the old folder stay where they are.</p>
+				<input bind:value={folderInput} aria-label="Folder path" spellcheck="false" autocomplete="off" placeholder="/home/you/Notes" />
+				{#if folderError}<p class="err">{folderError}</p>{/if}
+				<div class="actions">
+					<button type="button" class="text" onclick={() => (showFolder = false)}>Cancel</button>
+					<button type="submit" class="primary">Use this folder</button>
+				</div>
+			</form>
 		</div>
 	</div>
 {/if}
@@ -1019,6 +1164,62 @@
 	.popover .danger,
 	.popover .danger :global(svg) {
 		color: var(--red);
+	}
+	.tagpop {
+		width: 248px;
+		padding: 10px;
+	}
+	.tagpop input,
+	.folder input {
+		width: 100%;
+		height: 34px;
+		padding: 0 11px;
+		border-radius: 8px;
+		border: 1px solid transparent;
+		background: var(--field);
+		outline: none;
+	}
+	.tagpop input:focus,
+	.folder input:focus {
+		border-color: var(--accent);
+	}
+	.chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 10px;
+		max-height: 132px;
+		overflow: auto;
+	}
+	.popover .tagchip {
+		width: auto;
+		height: 26px;
+		padding: 0 10px;
+		border-radius: 999px;
+		font-size: 12px;
+		color: var(--c);
+		background: color-mix(in srgb, var(--c) 16%, transparent);
+	}
+	.popover .tagchip:hover {
+		background: color-mix(in srgb, var(--c) 28%, transparent);
+	}
+	.folder {
+		display: grid;
+		gap: 12px;
+		padding: 4px 4px 2px;
+	}
+	.folder p {
+		margin: 0;
+		color: var(--muted);
+		line-height: 1.5;
+	}
+	.folder .err {
+		color: var(--red);
+	}
+	.folder .actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
 	}
 	.sep {
 		height: 1px;

@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -21,13 +22,137 @@ struct State {
     pinned: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize, Default)]
+struct Config {
+    notes_dir: Option<String>,
+}
+
+fn home() -> Result<PathBuf, String> {
+    std::env::var("HOME").map(PathBuf::from).map_err(|e| e.to_string())
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    Ok(home()?.join(".config").join("pith").join("config.json"))
+}
+
+fn load_config() -> Config {
+    config_path()
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// `PITH_DIR` wins, then the folder chosen in the app, then `~/Notes`.
 fn notes_dir() -> Result<PathBuf, String> {
     let dir = match std::env::var("PITH_DIR") {
         Ok(d) if !d.is_empty() => PathBuf::from(d),
-        _ => PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join("Notes"),
+        _ => match load_config().notes_dir.filter(|d| !d.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => home()?.join("Notes"),
+        },
     };
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+#[tauri::command]
+fn get_notes_dir() -> Result<String, String> {
+    Ok(notes_dir()?.to_string_lossy().into_owned())
+}
+
+/// Switches to another notes folder (created if needed) and remembers it.
+#[tauri::command]
+fn set_notes_dir(path: String) -> Result<String, String> {
+    let path = path.trim();
+    let dir = if path == "~" {
+        home()?
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home()?.join(rest)
+    } else {
+        PathBuf::from(path)
+    };
+    if !dir.is_absolute() {
+        return Err("Use a full path, like /home/you/Notes".into());
+    }
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let cfg = config_path()?;
+    if let Some(parent) = cfg.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(&Config {
+        notes_dir: Some(dir.to_string_lossy().into_owned()),
+    })
+    .map_err(|e| e.to_string())?;
+    fs::write(cfg, json).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Stores a pasted image (base64) in `attachments/` and returns its relative path.
+#[tauri::command]
+fn save_attachment(data: String, ext: String) -> Result<String, String> {
+    let ext = ext.to_lowercase();
+    if !["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.as_str()) {
+        return Err("unsupported image type".into());
+    }
+    let bytes = B64.decode(data.as_bytes()).map_err(|e| e.to_string())?;
+    let dir = notes_dir()?.join("attachments");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut name = format!("image-{stamp}.{ext}");
+    let mut n = 2;
+    while dir.join(&name).exists() {
+        name = format!("image-{stamp}-{n}.{ext}");
+        n += 1;
+    }
+    fs::write(dir.join(&name), bytes).map_err(|e| e.to_string())?;
+    Ok(format!("attachments/{name}"))
+}
+
+/// Reads an attachment back as a data URL, so the editor can show it.
+#[tauri::command]
+fn read_attachment(path: String) -> Result<String, String> {
+    let rel = path.strip_prefix("attachments/").ok_or("not an attachment")?;
+    if rel.is_empty() || rel.contains('/') || rel.contains('\\') || rel.contains("..") {
+        return Err("invalid attachment path".into());
+    }
+    let file = notes_dir()?.join("attachments").join(rel);
+    let mime = match file.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return Err("unsupported image type".into()),
+    };
+    let bytes = fs::read(file).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", B64.encode(bytes)))
+}
+
+/// Writes an exported copy of a note to the Downloads folder. Returns the file path.
+#[tauri::command]
+fn export_note(name: String, ext: String, content: String) -> Result<String, String> {
+    if !["html", "md"].contains(&ext.as_str()) {
+        return Err("unsupported export type".into());
+    }
+    let dir = home()?.join("Downloads");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
+        .take(60)
+        .collect();
+    let stem = if stem.trim().is_empty() { "note".to_string() } else { stem.trim().to_string() };
+    let mut file = dir.join(format!("{stem}.{ext}"));
+    let mut n = 2;
+    while file.exists() {
+        file = dir.join(format!("{stem} {n}.{ext}"));
+        n += 1;
+    }
+    fs::write(&file, content).map_err(|e| e.to_string())?;
+    Ok(file.to_string_lossy().into_owned())
 }
 
 fn note_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
@@ -304,6 +429,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_notes_dir,
+            set_notes_dir,
+            save_attachment,
+            read_attachment,
+            export_note,
             list_notes,
             list_trash,
             restore_note,

@@ -11,6 +11,9 @@ export type Meta = { title: string; preview: string; tags: string[] };
 const stripMarks = (s: string) =>
 	s
 		.replace(/^\s*(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|>\s+|\d+\.\s+)/, '')
+		.replace(/!\[[^\]]*\]\([^)]*\)/g, '') // pasted images
+		.replace(/\[\[([^\]]+)\]\]/g, '$1') // [[links]]
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1') // [text](url)
 		.replace(/[*_`~]/g, '')
 		.trim();
 

@@ -2,6 +2,8 @@
 	import { onMount } from 'svelte';
 	import { EditorState, RangeSetBuilder } from '@codemirror/state';
 	import { EditorView, keymap, drawSelection, placeholder, Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
+	import type { Range } from '@codemirror/state';
+	import { api } from './api';
 	import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 	import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -17,7 +19,9 @@
 		readonly = false,
 		autofocus = true,
 		tint = 'var(--faint)',
-		tags = () => []
+		tags = () => [],
+		titles = () => [],
+		onopen = () => {}
 	}: {
 		value: string;
 		onchange: (v: string) => void;
@@ -26,6 +30,10 @@
 		tint?: string;
 		/** Existing tags (without the #), offered when you type # */
 		tags?: () => string[];
+		/** Titles of all notes, offered when you type [[ */
+		titles?: () => string[];
+		/** Called when a [[link]] is Ctrl+clicked */
+		onopen?: (title: string) => void;
 	} = $props();
 
 	let host: HTMLDivElement;
@@ -39,6 +47,19 @@
 
 	export function focus() {
 		view?.focus();
+	}
+
+	/** Adds a #tag to the end of the note, on the last line if that line only holds tags. */
+	export function addTag(tag: string) {
+		if (!view) return;
+		const text = view.state.doc.toString().replace(/\s+$/, '');
+		const lastLine = text.slice(text.lastIndexOf('\n') + 1);
+		const onlyTags = text.includes('\n') && /^\s*(#[\p{L}\p{N}_-]+\s*)+$/u.test(lastLine);
+		const next = !text ? `#${tag}` : onlyTags ? `${text} #${tag}` : `${text}\n\n#${tag}`;
+		view.dispatch({
+			changes: { from: 0, to: view.state.doc.length, insert: next },
+			selection: { anchor: next.length }
+		});
 	}
 
 	/** Replaces the document with text that changed on disk, keeping the cursor where it was. */
@@ -67,6 +88,19 @@
 			.map((label) => ({ label, type: 'keyword' }));
 		if (!options.length) return null;
 		return { from: m.from + hash + 1, options, validFor: /^[\p{L}\p{N}_-]*$/u };
+	}
+
+	// Typing [[ offers the titles of your other notes.
+	function linkCompletions(ctx: CompletionContext) {
+		const m = ctx.matchBefore(/\[\[[^\]\n]*/);
+		if (!m) return null;
+		const typed = m.text.slice(2).toLowerCase();
+		const options = titles()
+			.filter((t) => t && t.toLowerCase().includes(typed))
+			.slice(0, 50)
+			.map((label) => ({ label, type: 'text', apply: `${label}]]` }));
+		if (!options.length) return null;
+		return { from: m.from + 2, options, validFor: /^[^\]\n]*$/ };
 	}
 
 	const taskRe = /^(\s*[-*+]\s)\[([ xX])\]/;
@@ -140,6 +174,42 @@
 		}
 	);
 
+	// Pasted images live in ~/Notes/attachments and are written as ![](attachments/name.png).
+	const imageRe = /^!\[([^\]]*)\]\((attachments\/[^)\s]+)\)$/;
+	const wikiRe = /\[\[([^\]\n]+)\]\]/g;
+
+	class ImageWidget extends WidgetType {
+		path: string;
+		alt: string;
+		constructor(path: string, alt: string) {
+			super();
+			this.path = path;
+			this.alt = alt;
+		}
+		eq(other: ImageWidget) {
+			return other.path === this.path && other.alt === this.alt;
+		}
+		toDOM(view: EditorView) {
+			const img = document.createElement('img');
+			img.className = 'cm-image';
+			img.alt = this.alt;
+			api
+				.attachment(this.path)
+				.then((url) => {
+					img.onload = () => view.requestMeasure();
+					img.src = url;
+				})
+				.catch(() => {
+					const gone = document.createElement('span');
+					gone.className = 'cm-image-missing';
+					gone.textContent = `Missing image ${this.path}`;
+					img.replaceWith(gone);
+					view.requestMeasure();
+				});
+			return img;
+		}
+	}
+
 	// Markdown symbols disappear, except on the lines the cursor or selection is on.
 	function hideMarks(view: EditorView): DecorationSet {
 		const doc = view.state.doc;
@@ -149,11 +219,11 @@
 				for (let n = doc.lineAt(r.from).number; n <= doc.lineAt(r.to).number; n++) active.add(n);
 			}
 		}
-		const ranges: { from: number; to: number }[] = [];
+		const out: Range<Decoration>[] = [];
+		const isActive = (pos: number) => active.has(doc.lineAt(pos).number);
 		const hide = (from: number, to: number) => {
-			if (to <= from) return;
-			if (active.has(doc.lineAt(from).number) || doc.lineAt(from).number !== doc.lineAt(to).number) return;
-			ranges.push({ from, to });
+			if (to <= from || isActive(from) || doc.lineAt(from).number !== doc.lineAt(to).number) return;
+			out.push(Decoration.replace({}).range(from, to));
 		};
 		for (const { from, to } of view.visibleRanges) {
 			syntaxTree(view.state).iterate({
@@ -186,14 +256,34 @@
 							}
 							break;
 						}
+						case 'Image': {
+							const m = imageRe.exec(doc.sliceString(node.from, node.to));
+							if (!m) break;
+							const widget = new ImageWidget(m[2], m[1]);
+							if (isActive(node.from)) out.push(Decoration.widget({ widget, side: 1 }).range(node.to));
+							else out.push(Decoration.replace({ widget }).range(node.from, node.to));
+							return false;
+						}
 					}
 				}
 			});
+			// [[links]] to other notes
+			let lastLine = -1;
+			for (let pos = from; pos <= to; ) {
+				const line = doc.lineAt(pos);
+				pos = line.to + 1;
+				if (line.number === lastLine) continue;
+				lastLine = line.number;
+				for (const m of line.text.matchAll(wikiRe)) {
+					const start = line.from + (m.index ?? 0);
+					const end = start + m[0].length;
+					out.push(Decoration.mark({ class: 'cm-wikilink' }).range(start, end));
+					hide(start, start + 2);
+					hide(end - 2, end);
+				}
+			}
 		}
-		return Decoration.set(
-			ranges.map((r) => Decoration.replace({}).range(r.from, r.to)),
-			true
-		);
+		return Decoration.set(out, true);
 	}
 
 	const hiddenMarks = ViewPlugin.fromClass(
@@ -213,6 +303,78 @@
 			provide: (plugin) => EditorView.atomicRanges.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none)
 		}
 	);
+
+	// Ctrl+click on a [[link]] opens that note.
+	const openLinks = EditorView.domEventHandlers({
+		mousedown(e, view) {
+			if (!(e.ctrlKey || e.metaKey)) return false;
+			const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+			if (pos === null) return false;
+			const line = view.state.doc.lineAt(pos);
+			for (const m of line.text.matchAll(wikiRe)) {
+				const start = line.from + (m.index ?? 0);
+				if (pos >= start && pos <= start + m[0].length) {
+					e.preventDefault();
+					onopen(m[1].trim());
+					return true;
+				}
+			}
+			return false;
+		}
+	});
+
+	const imageTypes: Record<string, string> = {
+		'image/png': 'png',
+		'image/jpeg': 'jpg',
+		'image/gif': 'gif',
+		'image/webp': 'webp'
+	};
+
+	function toBase64(file: File): Promise<string> {
+		return new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+			reader.onerror = () => reject(reader.error);
+			reader.readAsDataURL(file);
+		});
+	}
+
+	async function insertImages(view: EditorView, files: File[], at?: number) {
+		let target = at;
+		for (const file of files) {
+			try {
+				const path = await api.attach(await toBase64(file), imageTypes[file.type]);
+				// The note may have changed while the image was being stored: read the position now.
+				const pos = Math.min(target ?? view.state.selection.main.head, view.state.doc.length);
+				const line = view.state.doc.lineAt(pos);
+				const lead = pos > line.from && line.text.slice(0, pos - line.from).trim() ? '\n' : '';
+				const insert = `${lead}![](${path})\n`;
+				view.dispatch({ changes: { from: pos, insert }, selection: { anchor: pos + insert.length } });
+				target = undefined;
+			} catch (e) {
+				console.error('could not attach image', e);
+			}
+		}
+	}
+
+	const pasteImages = EditorView.domEventHandlers({
+		paste(e, view) {
+			if (readonly) return false;
+			const files = [...(e.clipboardData?.files ?? [])].filter((f) => imageTypes[f.type]);
+			if (!files.length) return false;
+			e.preventDefault();
+			insertImages(view, files);
+			return true;
+		},
+		drop(e, view) {
+			if (readonly) return false;
+			const files = [...(e.dataTransfer?.files ?? [])].filter((f) => imageTypes[f.type]);
+			if (!files.length) return false;
+			e.preventDefault();
+			insertImages(view, files, view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? undefined);
+			return true;
+		}
+	});
 
 	const toggleTask = EditorView.domEventHandlers({
 		mousedown(e, view) {
@@ -358,10 +520,39 @@
 			overflow: 'hidden',
 			color: 'var(--text)'
 		},
-		'.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--sans)', fontSize: '13px', padding: '4px', maxHeight: '220px' },
-		'.cm-tooltip-autocomplete > ul > li': { padding: '4px 10px', borderRadius: '6px', lineHeight: '1.6' },
-		'.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--accent)', color: 'var(--accent-ink)' },
-		'.cm-completionLabel::before': { content: '"#"', opacity: '0.55' }
+		'.cm-tooltip.cm-tooltip-autocomplete > ul': {
+			fontFamily: 'var(--sans)',
+			fontSize: '13px',
+			padding: '4px',
+			maxHeight: '240px',
+			minWidth: '160px'
+		},
+		'.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
+			padding: '5px 10px',
+			borderRadius: '7px',
+			lineHeight: '1.4',
+			color: 'var(--text)'
+		},
+		'.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': {
+			background: 'var(--hover)',
+			color: 'var(--text)',
+			boxShadow: 'inset 2px 0 0 var(--accent)'
+		},
+		'.cm-tooltip-autocomplete .cm-completionMatchedText': {
+			textDecoration: 'none',
+			color: 'var(--accent-text)',
+			fontWeight: '600'
+		},
+		'.cm-tooltip-autocomplete .cm-completionIcon': { display: 'none' },
+		'.cm-wikilink': {
+			color: 'var(--accent-text)',
+			textDecoration: 'underline dotted',
+			textUnderlineOffset: '3px',
+			cursor: 'pointer'
+		},
+		'.cm-image': { display: 'block', maxWidth: '100%', maxHeight: '420px', borderRadius: '10px', margin: '6px 0' },
+		'.cm-image-missing': { color: 'var(--faint)', fontStyle: 'italic' }
+
 	});
 
 	onMount(() => {
@@ -381,8 +572,10 @@
 					decorations,
 					hiddenMarks,
 					toggleTask,
+						openLinks,
+						pasteImages,
 						search({ top: true }),
-						autocompletion({ override: [tagCompletions], icons: false }),
+						autocompletion({ override: [tagCompletions, linkCompletions], icons: false }),
 					theme,
 					EditorView.updateListener.of((u) => {
 						if (u.docChanged && !applyingExternal) onchange(u.state.doc.toString());

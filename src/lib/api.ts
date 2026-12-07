@@ -75,6 +75,29 @@ const mock = {
 		if (note) note.pinned = pinned;
 		store(all);
 	},
+	async get_notes_dir(): Promise<string> {
+		return localStorage.getItem('pith-mock-dir') ?? '/home/you/Notes';
+	},
+	async set_notes_dir({ path }: { path: string }): Promise<string> {
+		if (!path.startsWith('/') && !path.startsWith('~')) throw 'Use a full path, like /home/you/Notes';
+		localStorage.setItem('pith-mock-dir', path);
+		return path;
+	},
+	async save_attachment({ data, ext }: { data: string; ext: string }): Promise<string> {
+		const all = JSON.parse(localStorage.getItem('pith-mock-att') ?? '{}');
+		const name = `attachments/image-${Date.now()}.${ext}`;
+		all[name] = `data:image/${ext};base64,${data}`;
+		localStorage.setItem('pith-mock-att', JSON.stringify(all));
+		return name;
+	},
+	async read_attachment({ path }: { path: string }): Promise<string> {
+		const url = JSON.parse(localStorage.getItem('pith-mock-att') ?? '{}')[path];
+		if (!url) throw 'missing';
+		return url;
+	},
+	async export_note({ name, ext }: { name: string; ext: string; content: string }): Promise<string> {
+		return `/home/you/Downloads/${name}.${ext}`;
+	},
 	async launched_with_new() {
 		return false;
 	},
@@ -100,6 +123,11 @@ export const api = {
 	purge: (id: string) => call<void>('purge_note', { id }),
 	path: (id: string) => call<string>('note_file_path', { id }),
 	pin: (id: string, pinned: boolean) => call<void>('set_pinned', { id, pinned }),
+	notesDir: () => call<string>('get_notes_dir'),
+	setNotesDir: (path: string) => call<string>('set_notes_dir', { path }),
+	attach: (data: string, ext: string) => call<string>('save_attachment', { data, ext }),
+	attachment: (path: string) => call<string>('read_attachment', { path }),
+	exportNote: (name: string, ext: string, content: string) => call<string>('export_note', { name, ext, content }),
 	launchedWithNew: () => call<boolean>('launched_with_new'),
 	openFolder: () => call<void>('open_notes_dir'),
 	hide: () => call<void>('hide_window'),
