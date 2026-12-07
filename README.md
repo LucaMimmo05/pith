@@ -21,10 +21,14 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 - `#tags` with autocomplete, pinned notes, and a trash folder at `~/Notes/.trash`.
 - `[[Links]]` between notes: type `[[` to pick a note, `Ctrl+click` to open it (or create it).
 - Paste or drop images; they are stored in `~/Notes/attachments`.
-- Instant search across notes with `Ctrl+K`, and find in the open note with `Ctrl+F`.
+- Deep search with `Ctrl+K`: ranked results with highlighted snippets, typo tolerance, `"exact phrases"`, `-exclude` and `tag:name`. Opening a result highlights the match. Find in the open note with `Ctrl+F`.
+- A small quick-capture window (`pith --new`): write, press `Esc`, done.
+- Daily note (`Ctrl+D`), "Linked from" backlinks, and a list grouped by date (or sorted by title).
+- Tables and syntax-coloured code blocks, bullet lists that continue as you type.
+- Rename or merge a tag across all notes, optional automatic trash emptying, and start at login.
 - Edits made by other programs show up on their own, so syncing the folder just works.
 - Export a note as HTML or PDF, and choose any folder for your notes.
-- Light and dark theme, following your system.
+- Light and dark theme (system, light or dark), and three text sizes.
 - Small and fast: a ~6 MB native binary (Tauri), no Electron.
 
 ## Install
@@ -32,7 +36,7 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 Download the `.deb` from the [latest release](https://github.com/LucaMimmo05/pith/releases/latest):
 
 ```bash
-sudo apt install ./pith_0.6.1_amd64.deb
+sudo apt install ./pith_0.7.0_amd64.deb
 ```
 
 Or [build it yourself](#development).
@@ -42,7 +46,8 @@ Or [build it yourself](#development).
 | Keys | Action |
 |---|---|
 | `Ctrl+N` | New note |
-| `Ctrl+K` | Search |
+| `Ctrl+K` | Search every note |
+| `Ctrl+D` | Today's note |
 | `Ctrl+Shift+P` | Pin / unpin |
 | `Esc` | Hide the window |
 | `Ctrl+Q` | Quit Pith |
