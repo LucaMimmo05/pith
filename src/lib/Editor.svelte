@@ -8,7 +8,12 @@
 	import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 	import { tags as t } from '@lezer/highlight';
 
-	let { value, onchange }: { value: string; onchange: (v: string) => void } = $props();
+	let {
+		value,
+		onchange,
+		readonly = false,
+		autofocus = true
+	}: { value: string; onchange: (v: string) => void; readonly?: boolean; autofocus?: boolean } = $props();
 
 	let host: HTMLDivElement;
 	let view: EditorView;
@@ -75,15 +80,15 @@
 	});
 
 	const highlight = HighlightStyle.define([
-		{ tag: t.heading1, fontSize: '1.45em', fontWeight: '700' },
-		{ tag: t.heading2, fontSize: '1.25em', fontWeight: '700' },
-		{ tag: t.heading3, fontSize: '1.1em', fontWeight: '650' },
+		{ tag: t.heading1, fontSize: '1.3em', fontWeight: '700' },
+		{ tag: t.heading2, fontSize: '1.12em', fontWeight: '700' },
+		{ tag: t.heading3, fontWeight: '700' },
 		{ tag: [t.heading4, t.heading5, t.heading6], fontWeight: '650' },
 		{ tag: t.strong, fontWeight: '700' },
 		{ tag: t.emphasis, fontStyle: 'italic' },
 		{ tag: t.strikethrough, textDecoration: 'line-through', color: 'var(--muted)' },
 		{ tag: t.monospace, fontFamily: 'var(--mono)', fontSize: '0.92em', background: 'var(--code-bg)', borderRadius: '4px' },
-		{ tag: t.link, color: 'var(--accent-text)' },
+		{ tag: t.link, color: 'var(--accent-text)', textDecoration: 'underline', textUnderlineOffset: '3px' },
 		{ tag: t.url, color: 'var(--muted)' },
 		{ tag: t.quote, color: 'var(--muted)', fontStyle: 'italic' },
 		{ tag: [t.processingInstruction, t.meta, t.contentSeparator], color: 'var(--faint)' }
@@ -92,17 +97,16 @@
 	const theme = EditorView.theme({
 		'&': { height: '100%', background: 'transparent', color: 'var(--text)' },
 		'&.cm-focused': { outline: 'none' },
-		'.cm-scroller': { fontFamily: 'var(--sans)', lineHeight: '1.7', overflow: 'auto' },
+		'.cm-scroller': { fontFamily: 'var(--sans)', fontSize: '14px', lineHeight: '1.75', overflow: 'auto' },
 		'.cm-content': {
-			maxWidth: '720px',
-			margin: '0 auto',
-			padding: '32px 40px 45vh',
+			maxWidth: '880px',
+			padding: '8px 36px 45vh',
 			caretColor: 'var(--accent)'
 		},
 		'.cm-line': { padding: '0' },
 		// Highlight spans set their own sizes; the title line must win over them.
-		'.cm-title, .cm-title span': { fontSize: '1.7rem !important', fontWeight: '700 !important', lineHeight: '1.35' },
-		'.cm-title': { paddingBottom: '6px' },
+		'.cm-title, .cm-title span': { fontSize: '1.75rem !important', fontWeight: '700 !important', lineHeight: '1.3', letterSpacing: '-0.01em' },
+		'.cm-title': { paddingBottom: '10px' },
 		'.cm-line-done': { color: 'var(--muted)' },
 		'.cm-task': { cursor: 'pointer', color: 'var(--accent-text)', fontFamily: 'var(--mono)' },
 		'.cm-cursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
@@ -124,6 +128,7 @@
 					markdown({ base: markdownLanguage }),
 					syntaxHighlighting(highlight),
 					EditorView.lineWrapping,
+					EditorState.readOnly.of(readonly),
 					placeholder('Start writing…'),
 					decorations,
 					toggleTask,
@@ -134,8 +139,10 @@
 				]
 			})
 		});
-		view.focus();
-		view.dispatch({ selection: { anchor: view.state.doc.length } });
+		if (!readonly && autofocus) {
+			view.focus();
+			view.dispatch({ selection: { anchor: view.state.doc.length } });
+		}
 		return () => view.destroy();
 	});
 </script>

@@ -9,6 +9,8 @@ const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 const KEY = 'pith-mock-notes';
 const load = (): RawNote[] => JSON.parse(localStorage.getItem(KEY) ?? '[]');
 const store = (n: RawNote[]) => localStorage.setItem(KEY, JSON.stringify(n));
+const TRASH = 'pith-mock-trash';
+const loadTrash = (): RawNote[] => JSON.parse(localStorage.getItem(TRASH) ?? '[]');
 const now = () => Math.floor(Date.now() / 1000);
 
 const mock = {
@@ -40,7 +42,29 @@ const mock = {
 		return note.id;
 	},
 	async delete_note({ id }: { id: string }) {
-		store(load().filter((n) => n.id !== id));
+		const all = load();
+		const gone = all.find((n) => n.id === id);
+		if (gone) localStorage.setItem(TRASH, JSON.stringify([gone, ...loadTrash()]));
+		store(all.filter((n) => n.id !== id));
+	},
+	async list_trash(): Promise<RawNote[]> {
+		return loadTrash();
+	},
+	async restore_note({ id }: { id: string }): Promise<string> {
+		const gone = loadTrash().find((n) => n.id === id);
+		if (!gone) return id;
+		const all = load();
+		let next = id;
+		for (let n = 2; all.some((x) => x.id === next); n++) next = `${id} ${n}`;
+		store([...all, { ...gone, id: next, pinned: false }]);
+		localStorage.setItem(TRASH, JSON.stringify(loadTrash().filter((n) => n.id !== id)));
+		return next;
+	},
+	async purge_note({ id }: { id: string }) {
+		localStorage.setItem(TRASH, JSON.stringify(loadTrash().filter((n) => n.id !== id)));
+	},
+	async note_file_path({ id }: { id: string }): Promise<string> {
+		return `~/Notes/${id}.md`;
 	},
 	async discard_note({ id }: { id: string }) {
 		store(load().filter((n) => !(n.id === id && !n.content.trim())));
@@ -70,6 +94,10 @@ export const api = {
 	save: (id: string, content: string) => call<string>('save_note', { id, content }),
 	remove: (id: string) => call<void>('delete_note', { id }),
 	discard: (id: string) => call<void>('discard_note', { id }),
+	trash: () => call<RawNote[]>('list_trash'),
+	restore: (id: string) => call<string>('restore_note', { id }),
+	purge: (id: string) => call<void>('purge_note', { id }),
+	path: (id: string) => call<string>('note_file_path', { id }),
 	pin: (id: string, pinned: boolean) => call<void>('set_pinned', { id, pinned }),
 	launchedWithNew: () => call<boolean>('launched_with_new'),
 	hide: () => call<void>('hide_window'),

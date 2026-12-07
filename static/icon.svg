@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8dc78"/>
+      <stop offset="1" stop-color="#eebd45"/>
+    </linearGradient>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="215" fill="url(#bg)"/>
+  <!-- P: a stem and a ring; the dot in the ring is the pith, the core of a stem -->
+  <g transform="translate(-45 0)" fill="none" stroke="#1f1f1d" stroke-width="90" stroke-linecap="round">
+    <path d="M385 255V765"/>
+    <circle cx="565" cy="420" r="165"/>
+  </g>
+  <circle cx="520" cy="420" r="48" fill="#1f1f1d"/>
+</svg>

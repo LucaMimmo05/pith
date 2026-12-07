@@ -2,18 +2,29 @@
 	import { onMount, tick } from 'svelte';
 	import { api } from '$lib/api';
 	import Editor from '$lib/Editor.svelte';
-	import { parse, formatDate, search, snippet, type Note } from '$lib/notes';
+	import Icon from '$lib/Icon.svelte';
+	import { parse, search, snippet, type Note } from '$lib/notes';
+
+	type View = 'all' | 'pinned' | 'trash';
 
 	let notes = $state<Note[]>([]);
-	let selectedUid = $state<number | null>(null);
+	let trashed = $state<Note[]>([]);
+	let view = $state<View>('all');
 	let tagFilter = $state<string | null>(null);
-	let loaded = $state(false);
-	let editor = $state<ReturnType<typeof Editor>>();
-
-	let paletteOpen = $state(false);
 	let query = $state('');
-	let cursor = $state(0);
-	let paletteInput = $state<HTMLInputElement>();
+	let selectedUid = $state<number | null>(null);
+	let loaded = $state(false);
+
+	let sidebarOpen = $state(true);
+	let listOpen = $state(true);
+	let menu = $state<'more' | 'info' | null>(null);
+	let showKeys = $state(false);
+	let toast = $state('');
+	let confirmPurge = $state(false);
+	let searchFocused = $state(false);
+
+	let editor = $state<ReturnType<typeof Editor>>();
+	let searchEl = $state<HTMLInputElement>();
 
 	let uidCounter = 0;
 	const toNote = (r: { id: string; content: string; modified: number; pinned: boolean }): Note => ({
@@ -21,24 +32,37 @@
 		uid: ++uidCounter
 	});
 
-	const selected = $derived(notes.find((n) => n.uid === selectedUid) ?? null);
-	const metas = $derived(new Map(notes.map((n) => [n.uid, parse(n.content)])));
+	const inTrash = $derived(view === 'trash');
+	const source = $derived(inTrash ? trashed : notes);
+	const metas = $derived(new Map([...notes, ...trashed].map((n) => [n.uid, parse(n.content)])));
+	const selected = $derived(source.find((n) => n.uid === selectedUid) ?? null);
+	const selectedMeta = $derived(selected ? metas.get(selected.uid) : null);
 
 	const tags = $derived.by(() => {
 		const counts = new Map<string, number>();
-		for (const m of metas.values()) for (const t of m.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
-		return [...counts].sort((a, b) => a[0].localeCompare(b[0], 'it'));
+		for (const n of notes) for (const t of metas.get(n.uid)?.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+		return [...counts].sort((a, b) => a[0].localeCompare(b[0]));
 	});
+	const pinnedCount = $derived(notes.filter((n) => n.pinned).length);
 
-	const visible = $derived(
-		notes
-			.filter((n) => !tagFilter || metas.get(n.uid)?.tags.includes(tagFilter))
-			.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified - a.modified)
+	// A query searches every note, whatever tag or view is open (the trash only searches itself).
+	const base = $derived(
+		query.trim() && !inTrash
+			? notes
+			: source
+					.filter((n) => view !== 'pinned' || n.pinned)
+					.filter((n) => !tagFilter || metas.get(n.uid)?.tags.includes(tagFilter))
 	);
-	const pinned = $derived(visible.filter((n) => n.pinned));
-	const others = $derived(visible.filter((n) => !n.pinned));
+	const listed = $derived(
+		query.trim()
+			? search(base, query, 200)
+			: [...base].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified - a.modified)
+	);
 
-	const results = $derived(search(notes, query));
+	const heading = $derived(
+		tagFilter ? `#${tagFilter}` : view === 'pinned' ? 'Pinned' : view === 'trash' ? 'Trash' : 'All notes'
+	);
+	const words = $derived(selected ? (selected.content.match(/\S+/g)?.length ?? 0) : 0);
 
 	// ---- saving: one save at a time, always with the latest id and content ----
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -59,7 +83,7 @@
 	}
 
 	function onEdit(value: string) {
-		if (!selected) return;
+		if (!selected || inTrash) return;
 		selected.content = value;
 		selected.modified = Math.floor(Date.now() / 1000);
 		dirtyUid = selected.uid;
@@ -89,19 +113,49 @@
 		}
 	}
 
-	// ---- actions ----
-	async function select(uid: number) {
+	function say(message: string) {
+		toast = message;
+		setTimeout(() => (toast = ''), 1600);
+	}
+
+	// ---- navigation ----
+	async function select(uid: number | null) {
 		if (uid === selectedUid) return;
 		await flush();
 		const prev = selectedUid;
 		selectedUid = uid;
-		await dropIfEmpty(prev);
+		confirmPurge = false;
+		menu = null;
+		if (!inTrash) await dropIfEmpty(prev);
 	}
 
-	async function newNote() {
+	async function go(next: View, tag: string | null = null) {
 		await flush();
+		const prev = selectedUid;
+		if (!inTrash) await dropIfEmpty(prev);
+		view = next;
+		tagFilter = tag;
+		query = '';
+		menu = null;
+		confirmPurge = false;
+		if (next === 'trash') trashed = (await api.trash()).map(toNote);
+		await tick();
+		selectedUid = listed[0]?.uid ?? null;
+	}
+
+	function selectRelative(delta: number) {
+		if (!listed.length) return;
+		const i = listed.findIndex((n) => n.uid === selectedUid);
+		const next = listed[Math.min(Math.max(i + delta, 0), listed.length - 1)];
+		if (next) select(next.uid);
+	}
+
+	// ---- actions ----
+	async function newNote() {
+		if (inTrash) await go('all');
+		await flush();
+		query = '';
 		if (selected && !selected.content.trim()) {
-			tagFilter = null;
 			editor?.focus();
 			return;
 		}
@@ -114,84 +168,135 @@
 	}
 
 	async function togglePin() {
-		if (!selected) return;
+		if (!selected || inTrash) return;
 		await flush();
 		selected.pinned = !selected.pinned;
 		await api.pin(selected.id, selected.pinned);
 	}
 
-	async function trash() {
-		if (!selected) return;
+	async function moveToTrash() {
+		if (!selected || inTrash) return;
 		await flush();
 		const gone = selected;
-		const idx = visible.findIndex((n) => n.uid === gone.uid);
-		const next = visible[idx + 1] ?? visible[idx - 1] ?? null;
+		const idx = listed.findIndex((n) => n.uid === gone.uid);
+		const next = listed[idx + 1] ?? listed[idx - 1] ?? null;
 		await api.remove(gone.id);
 		notes = notes.filter((n) => n.uid !== gone.uid);
+		trashed = (await api.trash()).map(toNote);
+		menu = null;
 		selectedUid = next?.uid ?? null;
+	}
+
+	async function restore() {
+		if (!selected || !inTrash) return;
+		const gone = selected;
+		const idx = listed.findIndex((n) => n.uid === gone.uid);
+		const next = listed[idx + 1] ?? listed[idx - 1] ?? null;
+		await api.restore(gone.id);
+		trashed = trashed.filter((n) => n.uid !== gone.uid);
+		notes = (await api.list()).map(toNote);
+		selectedUid = next?.uid ?? null;
+		say('Note restored');
+	}
+
+	async function purge() {
+		if (!selected || !inTrash) return;
+		if (!confirmPurge) {
+			confirmPurge = true;
+			setTimeout(() => (confirmPurge = false), 3000);
+			return;
+		}
+		const gone = selected;
+		const idx = listed.findIndex((n) => n.uid === gone.uid);
+		const next = listed[idx + 1] ?? listed[idx - 1] ?? null;
+		await api.purge(gone.id);
+		trashed = trashed.filter((n) => n.uid !== gone.uid);
+		confirmPurge = false;
+		selectedUid = next?.uid ?? null;
+	}
+
+	async function copyText(text: string, done: string) {
+		menu = null;
+		try {
+			await navigator.clipboard.writeText(text);
+			say(done);
+		} catch {
+			say('Could not copy');
+		}
 	}
 
 	async function hideWindow() {
 		await flush();
 		await dropIfEmpty(selectedUid);
-		if (!selected) selectedUid = visible[0]?.uid ?? null;
+		if (!selected && !inTrash) selectedUid = listed[0]?.uid ?? null;
 		await api.hide();
 	}
 
-	async function openPalette() {
-		query = '';
-		cursor = 0;
-		paletteOpen = true;
-		await tick();
-		paletteInput?.focus();
+	function focusSearch() {
+		listOpen = true;
+		tick().then(() => {
+			searchEl?.focus();
+			searchEl?.select();
+		});
 	}
 
-	async function closePalette() {
-		paletteOpen = false;
-		await tick();
-		editor?.focus();
-	}
-
-	async function openResult(n: Note) {
-		tagFilter = null;
-		await closePalette();
-		await select(n.uid);
+	function togglePanel(which: 'sidebar' | 'list') {
+		if (which === 'sidebar') sidebarOpen = !sidebarOpen;
+		else listOpen = !listOpen;
+		localStorage.setItem('pith-panels', JSON.stringify({ sidebarOpen, listOpen }));
 	}
 
 	function onKey(e: KeyboardEvent) {
 		const mod = e.ctrlKey || e.metaKey;
-		if (mod && e.key.toLowerCase() === 'k') {
+		const key = e.key.toLowerCase();
+		if (mod && key === 'k') {
 			e.preventDefault();
-			paletteOpen ? closePalette() : openPalette();
-		} else if (mod && e.key.toLowerCase() === 'n') {
+			focusSearch();
+		} else if (mod && key === 'n') {
 			e.preventDefault();
 			newNote();
-		} else if (mod && e.key.toLowerCase() === 'q') {
+		} else if (mod && key === 'q') {
 			e.preventDefault();
 			flush().then(() => api.quit());
-		} else if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
+		} else if (mod && e.shiftKey && key === 'p') {
 			e.preventDefault();
 			togglePin();
+		} else if (mod && key === '/') {
+			e.preventDefault();
+			showKeys = !showKeys;
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
-			paletteOpen ? closePalette() : hideWindow();
+			if (showKeys) showKeys = false;
+			else if (menu) menu = null;
+			else if (searchFocused && query) query = '';
+			else if (searchFocused) editor?.focus();
+			else hideWindow();
 		}
 	}
 
-	function onPaletteKey(e: KeyboardEvent) {
+	function onSearchKey(e: KeyboardEvent) {
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
-			cursor = Math.min(cursor + 1, results.length - 1);
+			selectRelative(1);
 		} else if (e.key === 'ArrowUp') {
 			e.preventDefault();
-			cursor = Math.max(cursor - 1, 0);
-		} else if (e.key === 'Enter' && results[cursor]) {
+			selectRelative(-1);
+		} else if (e.key === 'Enter') {
 			e.preventDefault();
-			openResult(results[cursor]);
+			editor?.focus();
 		}
+	}
+
+	function onWindowClick(e: MouseEvent) {
+		if (menu && !(e.target as Element).closest('[data-pop]')) menu = null;
 	}
 
 	onMount(() => {
+		try {
+			const saved = JSON.parse(localStorage.getItem('pith-panels') ?? '{}');
+			sidebarOpen = saved.sidebarOpen ?? true;
+			listOpen = saved.listOpen ?? true;
+		} catch {}
 		const unlisten: Promise<() => void>[] = [
 			api.on('new-note', newNote),
 			api.on('window-hidden', () => {
@@ -200,118 +305,201 @@
 		];
 		(async () => {
 			notes = (await api.list()).map(toNote);
+			trashed = (await api.trash()).map(toNote);
 			loaded = true;
 			if (await api.launchedWithNew()) await newNote();
-			else selectedUid = notes.slice().sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified - a.modified)[0]?.uid ?? null;
+			else selectedUid = listed[0]?.uid ?? null;
 		})();
 		return () => unlisten.forEach((p) => p.then((f) => f()));
 	});
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onclick={onWindowClick} />
 
-<div class="app">
-	<aside class="sidebar">
-		<div class="brand">Pith</div>
+<div class="app" style:grid-template-columns="{sidebarOpen ? '212px' : '0px'} {listOpen ? '300px' : '0px'} minmax(0, 1fr)">
+	<aside class="sidebar" class:closed={!sidebarOpen} aria-label="Navigation">
+		<div class="brand"><img src="/icon.svg" alt="" width="22" height="22" /><span>Pith</span></div>
 		<nav>
-			<button class="item" class:on={!tagFilter} onclick={() => (tagFilter = null)}>
-				<span>All notes</span><span class="count">{notes.length}</span>
+			<button class="nav" class:on={view === 'all' && !tagFilter} onclick={() => go('all')}>
+				<Icon name="note" /><span class="grow">All notes</span><span class="count">{notes.length}</span>
 			</button>
+			<button class="nav" class:on={view === 'pinned'} onclick={() => go('pinned')}>
+				<Icon name="pin" /><span class="grow">Pinned</span><span class="count">{pinnedCount}</span>
+			</button>
+			<button class="nav" class:on={view === 'trash'} onclick={() => go('trash')}>
+				<Icon name="trash" /><span class="grow">Trash</span><span class="count">{trashed.length}</span>
+			</button>
+
 			{#if tags.length}
-				<div class="label">Tags</div>
+				<div class="group">Tags</div>
 				{#each tags as [tag, count] (tag)}
-					<button class="item" class:on={tagFilter === tag} onclick={() => (tagFilter = tagFilter === tag ? null : tag)}>
-						<span># {tag}</span><span class="count">{count}</span>
+					<button class="nav tag" class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
+						<span class="hash">#</span><span class="grow">{tag}</span><span class="count">{count}</span>
 					</button>
 				{/each}
 			{/if}
 		</nav>
-		<div class="hints">
-			<kbd>Ctrl K</kbd> search<br />
-			<kbd>Ctrl N</kbd> new note
+		<div class="foot">
+			<button class="nav" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Keyboard shortcuts</span></button>
+			<div class="path">~/Notes</div>
 		</div>
 	</aside>
 
-	<section class="list">
+	<section class="list" class:closed={!listOpen} aria-label="Notes">
 		<header>
-			<h2>{tagFilter ? `# ${tagFilter}` : 'All notes'}</h2>
-			<button class="icon" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}>
-				<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 4v12M4 10h12" /></svg>
-			</button>
+			<button class="icon" title="Toggle sidebar" aria-label="Toggle sidebar" onclick={() => togglePanel('sidebar')}><Icon name="panel" /></button>
+			<h2>{heading}</h2>
+			<button class="icon" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}><Icon name="compose" /></button>
 		</header>
+		<label class="search">
+			<Icon name="search" size={15} />
+			<input
+				bind:this={searchEl}
+				bind:value={query}
+				onkeydown={onSearchKey}
+				onfocus={() => (searchFocused = true)}
+				onblur={() => (searchFocused = false)}
+				placeholder="Search all notes and tags"
+				spellcheck="false"
+				autocomplete="off"
+			/>
+		</label>
 		<div class="scroll">
-			{#snippet row(n: Note)}
+			{#each listed as n (n.uid)}
 				{@const m = metas.get(n.uid)}
 				<button class="note" class:on={n.uid === selectedUid} onclick={() => select(n.uid)}>
-					<div class="title">{m?.title}</div>
-					<div class="sub"><span class="date">{formatDate(n.modified)}</span><span class="prev">{m?.preview}</span></div>
+					<span class="title">{m?.title}</span>
+					{#if n.pinned && !inTrash}<span class="pin" title="Pinned"><Icon name="pin" size={13} /></span>{/if}
+					<span class="prev">{query.trim() ? snippet(n.content, query) : m?.preview || 'No additional text'}</span>
 				</button>
-			{/snippet}
-			{#if pinned.length}
-				<div class="label">Pinned</div>
-				{#each pinned as n (n.uid)}{@render row(n)}{/each}
-				{#if others.length}<div class="label">Notes</div>{/if}
-			{/if}
-			{#each others as n (n.uid)}{@render row(n)}{/each}
-			{#if loaded && !visible.length}
-				<p class="empty">{tagFilter ? 'No notes with this tag.' : 'No notes yet.'}</p>
+			{/each}
+			{#if loaded && !listed.length}
+				<p class="empty">
+					{#if query.trim()}No results for “{query.trim()}”.
+					{:else if inTrash}Trash is empty.
+					{:else if view === 'pinned'}No pinned notes.
+					{:else if tagFilter}No notes with this tag.
+					{:else}No notes yet.{/if}
+				</p>
 			{/if}
 		</div>
 	</section>
 
 	<main class="pane">
-		{#if selected}
-			<div class="actions">
-				<button class="icon" class:active={selected.pinned} title="Pin to top (Ctrl+Shift+P)" aria-label="Pin to top" onclick={togglePin}>
-					<svg viewBox="0 0 20 20" width="17" height="17" fill={selected.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="M7 3h6l-1 5 3 3v1.5H5V11l3-3-1-5zM10 12.5V17" /></svg>
+		<div class="bar">
+			<button class="icon" title="Toggle note list" aria-label="Toggle note list" onclick={() => togglePanel('list')}><Icon name="panel" /></button>
+			<span class="grow"></span>
+			{#if selected && inTrash}
+				<span class="badge">In trash</span>
+				<button class="text" onclick={restore}><Icon name="restore" size={15} />Restore</button>
+				<button class="text danger" class:armed={confirmPurge} onclick={purge}>
+					<Icon name="trash" size={15} />{confirmPurge ? 'Click again to delete' : 'Delete forever'}
 				</button>
-				<button class="icon" title="Move to trash" aria-label="Move to trash" onclick={trash}>
-					<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4.5M11.5 9v4.5" /></svg>
+			{:else if selected}
+				<button class="icon" class:open={menu === 'more'} data-pop title="More" aria-label="More actions" aria-expanded={menu === 'more'} onclick={() => (menu = menu === 'more' ? null : 'more')}>
+					<Icon name="more" />
 				</button>
+				<button class="icon" class:open={menu === 'info'} data-pop title="Note info" aria-label="Note info" aria-expanded={menu === 'info'} onclick={() => (menu = menu === 'info' ? null : 'info')}>
+					<Icon name="info" />
+				</button>
+			{/if}
+		</div>
+
+		{#if menu === 'more' && selected}
+			<div class="popover" data-pop role="menu">
+				<button role="menuitemcheckbox" aria-checked={selected.pinned} onclick={togglePin}>
+					<span>Pin to top</span><span class="box" class:checked={selected.pinned}>{#if selected.pinned}<Icon name="check" size={13} />{/if}</span>
+				</button>
+				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
+				<button role="menuitem" onclick={async () => copyText(await api.path(selected.id), 'Path copied')}><span>Copy file path</span><Icon name="copy" size={15} /></button>
+				<div class="sep"></div>
+				<button role="menuitem" class="danger" onclick={moveToTrash}><span>Move to trash</span><Icon name="trash" size={15} /></button>
 			</div>
-			{#key selected.uid}
-				<Editor bind:this={editor} value={selected.content} onchange={onEdit} />
-			{/key}
-		{:else if loaded}
-			<div class="blank">
-				<p>No note selected</p>
-				<button class="primary" onclick={newNote}>New note</button>
+		{:else if menu === 'info' && selected}
+			<div class="popover info" data-pop>
+				<dl>
+					<dt>Words</dt><dd>{words}</dd>
+					<dt>Characters</dt><dd>{selected.content.length}</dd>
+					<dt>Modified</dt><dd>{new Date(selected.modified * 1000).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</dd>
+					<dt>File</dt><dd class="file">{selected.id}.md</dd>
+				</dl>
 			</div>
 		{/if}
+
+		<div class="editor">
+			{#if selected}
+				{#key selected.uid}
+					<Editor bind:this={editor} value={selected.content} onchange={onEdit} readonly={inTrash} autofocus={!searchFocused} />
+				{/key}
+			{:else if loaded}
+				<div class="blank">
+					<p>{inTrash ? 'Select a note to preview it.' : 'No note selected'}</p>
+					{#if !inTrash}<button class="primary" onclick={newNote}>New note</button>{/if}
+				</div>
+			{/if}
+		</div>
+
+		<footer class="crumbs">
+			<span>{heading}</span>
+			{#if selected}
+				<Icon name="chevron" size={13} /><span class="current">{selectedMeta?.title}</span>
+				<span class="grow"></span><span>{words} {words === 1 ? 'word' : 'words'}</span>
+			{/if}
+		</footer>
 	</main>
 </div>
 
-{#if paletteOpen}
+{#if showKeys}
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="overlay" onclick={closePalette}>
-		<div class="palette" role="dialog" tabindex="-1" aria-label="Search notes" onclick={(e) => e.stopPropagation()}>
-			<input
-				bind:this={paletteInput}
-				bind:value={query}
-				oninput={() => (cursor = 0)}
-				onkeydown={onPaletteKey}
-				placeholder="Search notes…"
-				spellcheck="false"
-			/>
-			<div class="results">
-				{#each results as n, i (n.uid)}
-					<button class="result" class:on={i === cursor} onmousemove={() => (cursor = i)} onclick={() => openResult(n)}>
-						<span class="rt">{metas.get(n.uid)?.title}</span>
-						<span class="rs">{snippet(n.content, query)}</span>
-					</button>
-				{:else}
-					<p class="empty">No results</p>
-				{/each}
-			</div>
+	<div class="overlay" onclick={() => (showKeys = false)}>
+		<div class="dialog" role="dialog" tabindex="-1" aria-label="Keyboard shortcuts" onclick={(e) => e.stopPropagation()}>
+			<header>
+				<h3>Keyboard shortcuts</h3>
+				<button class="icon" aria-label="Close" onclick={() => (showKeys = false)}><Icon name="close" /></button>
+			</header>
+			<dl class="keys">
+				<dt>New note</dt><dd><kbd>Ctrl</kbd><kbd>N</kbd></dd>
+				<dt>Search</dt><dd><kbd>Ctrl</kbd><kbd>K</kbd></dd>
+				<dt>Pin or unpin</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dd>
+				<dt>Hide the window</dt><dd><kbd>Esc</kbd></dd>
+				<dt>Quit Pith</dt><dd><kbd>Ctrl</kbd><kbd>Q</kbd></dd>
+				<dt>This list</dt><dd><kbd>Ctrl</kbd><kbd>/</kbd></dd>
+			</dl>
 		</div>
 	</div>
 {/if}
 
+{#if toast}<div class="toast" role="status">{toast}</div>{/if}
+
 <style>
 	.app {
 		display: grid;
-		grid-template-columns: 200px 290px 1fr;
 		height: 100vh;
+		transition: grid-template-columns 0.18s ease;
+	}
+	.grow {
+		flex: 1;
+		min-width: 0;
+	}
+
+	/* shared controls */
+	.icon {
+		display: grid;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		border-radius: 8px;
+		color: var(--muted);
+		flex: none;
+	}
+	.icon:hover,
+	.icon.open {
+		background: var(--hover);
+		color: var(--text);
+	}
+	.icon:active {
+		transform: scale(0.94);
+		background: var(--press);
 	}
 
 	/* sidebar */
@@ -320,61 +508,88 @@
 		border-right: 1px solid var(--line);
 		display: flex;
 		flex-direction: column;
-		padding: 18px 10px 14px;
+		padding: 14px 10px 10px;
+		min-width: 0;
 		min-height: 0;
+		overflow: hidden;
+	}
+	.sidebar.closed,
+	.list.closed {
+		visibility: hidden;
+		border-right-color: transparent;
 	}
 	.brand {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		padding: 2px 10px 16px;
 		font-weight: 700;
-		font-size: 15px;
+		font-size: 14.5px;
 		letter-spacing: -0.01em;
-		padding: 0 10px 16px;
+		white-space: nowrap;
 	}
 	nav {
 		flex: 1;
 		overflow-y: auto;
+		min-height: 0;
 	}
-	.item {
+	.nav {
 		width: 100%;
 		display: flex;
-		justify-content: space-between;
-		padding: 6px 10px;
-		border-radius: 7px;
+		align-items: center;
+		gap: 10px;
+		height: 32px;
+		padding: 0 10px;
+		border-radius: 8px;
 		text-align: left;
+		color: var(--text);
+		white-space: nowrap;
 	}
-	.item:hover {
+	.nav :global(svg) {
+		color: var(--muted);
+		flex: none;
+	}
+	.nav:hover {
 		background: var(--hover);
 	}
-	.item.on {
-		background: var(--active);
-		color: var(--active-text);
+	.nav:active {
+		background: var(--press);
+	}
+	.nav.on {
+		background: var(--selected);
+	}
+	.nav.on :global(svg) {
+		color: var(--text);
 	}
 	.count {
 		color: var(--muted);
+		font-size: 12px;
 		font-variant-numeric: tabular-nums;
 	}
-	.item.on .count {
-		color: inherit;
-		opacity: 0.7;
-	}
-	.label {
-		font-size: 11.5px;
+	.group {
+		margin: 18px 10px 6px;
+		font-size: 12px;
 		font-weight: 600;
 		color: var(--muted);
-		padding: 14px 10px 4px;
 	}
-	.hints {
-		color: var(--muted);
+	.tag .hash {
+		width: 16px;
+		text-align: center;
+		color: var(--faint);
+	}
+	.tag .grow {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.foot {
+		border-top: 1px solid var(--line);
+		padding-top: 8px;
+		margin-top: 8px;
+	}
+	.path {
+		padding: 4px 10px 0;
 		font-size: 12px;
-		line-height: 2;
-		padding: 0 10px;
-	}
-	kbd {
-		font-family: var(--sans);
-		font-size: 11px;
-		background: var(--hover);
-		border-radius: 4px;
-		padding: 1px 5px;
-		margin-right: 4px;
+		color: var(--faint);
 	}
 
 	/* list */
@@ -383,107 +598,180 @@
 		border-right: 1px solid var(--line);
 		display: flex;
 		flex-direction: column;
+		min-width: 0;
 		min-height: 0;
+		overflow: hidden;
 	}
 	.list header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 14px 14px 6px 18px;
+		height: 48px;
+		padding: 0 10px;
+		flex: none;
 	}
 	h2 {
 		margin: 0;
-		font-size: 17px;
-		font-weight: 700;
-		letter-spacing: -0.01em;
+		font-size: 13.5px;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+	.search {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0 12px 8px;
+		height: 34px;
+		padding: 0 11px;
+		border-radius: 9px;
+		background: var(--bg);
+		border: 1px solid var(--line);
+		color: var(--muted);
+		flex: none;
+		transition: border-color 0.12s;
+	}
+	.search:focus-within {
+		border-color: var(--accent);
+		color: var(--text);
+	}
+	.search input {
+		flex: 1;
+		min-width: 0;
+		border: 0;
+		outline: 0;
+		background: transparent;
+		color: var(--text);
+	}
+	.search input::placeholder {
+		color: var(--muted);
 	}
 	.scroll {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
 		padding: 0 8px 12px;
 	}
 	.note {
+		position: relative;
 		width: 100%;
 		display: block;
 		text-align: left;
-		padding: 9px 11px;
-		border-radius: 8px;
-		margin-bottom: 1px;
+		padding: 10px 12px;
+		border-radius: 9px;
+		margin-bottom: 2px;
 	}
 	.note:hover {
 		background: var(--hover);
 	}
 	.note.on {
-		background: var(--active);
-		color: var(--active-text);
+		background: var(--selected);
 	}
 	.title {
+		display: block;
 		font-weight: 600;
+		padding-right: 18px;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-	}
-	.sub {
-		display: flex;
-		gap: 8px;
-		margin-top: 2px;
-		font-size: 12.5px;
-		color: var(--muted);
-		min-width: 0;
-	}
-	.note.on .sub {
-		color: inherit;
-		opacity: 0.75;
-	}
-	.date {
-		flex: none;
 	}
 	.prev {
-		white-space: nowrap;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
 		overflow: hidden;
-		text-overflow: ellipsis;
+		margin-top: 3px;
+		font-size: 12.5px;
+		line-height: 1.45;
+		color: var(--muted);
+	}
+	.pin {
+		position: absolute;
+		top: 11px;
+		right: 11px;
+		color: var(--green);
+		display: grid;
 	}
 	.empty {
 		color: var(--muted);
 		text-align: center;
-		padding: 28px 12px;
+		padding: 28px 16px;
 		margin: 0;
 	}
 
 	/* editor pane */
 	.pane {
 		position: relative;
+		display: flex;
+		flex-direction: column;
 		min-width: 0;
 		min-height: 0;
 		background: var(--bg);
 	}
-	.actions {
-		position: absolute;
-		top: 10px;
-		right: 14px;
-		z-index: 2;
+	.bar {
 		display: flex;
-		gap: 2px;
-		opacity: 0.55;
-		transition: opacity 0.15s;
+		align-items: center;
+		gap: 4px;
+		height: 48px;
+		padding: 0 12px;
+		border-bottom: 1px solid var(--line);
+		flex: none;
 	}
-	.pane:hover .actions {
-		opacity: 1;
+	.editor {
+		flex: 1;
+		min-height: 0;
+		padding-top: 22px;
 	}
-	.icon {
-		display: grid;
-		place-items: center;
-		width: 30px;
-		height: 30px;
-		border-radius: 7px;
+	.badge {
+		font-size: 12px;
 		color: var(--muted);
+		padding-right: 6px;
 	}
-	.icon:hover {
-		background: var(--hover);
+	.text {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: 30px;
+		padding: 0 11px;
+		border-radius: 8px;
 		color: var(--text);
 	}
-	.icon.active {
-		color: var(--accent);
+	.text:hover {
+		background: var(--hover);
+	}
+	.text:active {
+		background: var(--press);
+		transform: scale(0.97);
+	}
+	.text.danger {
+		color: var(--red);
+	}
+	.text.danger.armed {
+		background: var(--red);
+		color: #fff;
+	}
+	.crumbs {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: 40px;
+		padding: 0 18px;
+		border-top: 1px solid var(--line);
+		color: var(--muted);
+		font-size: 12.5px;
+		flex: none;
+		white-space: nowrap;
+	}
+	.crumbs .current {
+		color: var(--text);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		min-width: 0;
+		flex: 0 1 auto;
+	}
+	.crumbs :global(svg) {
+		color: var(--faint);
+		flex: none;
 	}
 	.blank {
 		height: 100%;
@@ -497,80 +785,160 @@
 		margin: 0;
 	}
 	.primary {
-		background: var(--active);
-		color: var(--active-text);
-		padding: 7px 16px;
-		border-radius: 8px;
+		background: var(--accent);
+		color: var(--accent-ink);
+		padding: 8px 16px;
+		border-radius: 9px;
 		font-weight: 600;
 	}
+	.primary:hover {
+		filter: brightness(1.08);
+	}
+	.primary:active {
+		transform: scale(0.97);
+	}
 
-	/* search palette */
+	/* popovers */
+	.popover {
+		position: absolute;
+		top: 44px;
+		right: 12px;
+		z-index: 5;
+		width: 224px;
+		padding: 6px;
+		background: var(--raised);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		box-shadow: var(--shadow);
+	}
+	.popover button {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		height: 34px;
+		padding: 0 10px;
+		border-radius: 7px;
+		text-align: left;
+	}
+	.popover button:hover {
+		background: var(--hover);
+	}
+	.popover button :global(svg) {
+		color: var(--muted);
+	}
+	.popover .danger,
+	.popover .danger :global(svg) {
+		color: var(--red);
+	}
+	.sep {
+		height: 1px;
+		background: var(--line);
+		margin: 5px 4px;
+	}
+	.box {
+		display: grid;
+		place-items: center;
+		width: 17px;
+		height: 17px;
+		border-radius: 5px;
+		border: 1.5px solid var(--faint);
+	}
+	.box.checked {
+		background: var(--green);
+		border-color: var(--green);
+	}
+	.box.checked :global(svg) {
+		color: #fff;
+	}
+	.info dl {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 8px 14px;
+		margin: 0;
+		padding: 8px 10px;
+	}
+	.info dt {
+		color: var(--muted);
+	}
+	.info dd {
+		margin: 0;
+		text-align: right;
+	}
+	.info .file {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	/* shortcuts dialog */
 	.overlay {
 		position: fixed;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.28);
-		display: flex;
-		justify-content: center;
-		align-items: flex-start;
-		padding-top: 12vh;
+		background: rgba(0, 0, 0, 0.45);
+		display: grid;
+		place-items: center;
 		z-index: 10;
 	}
-	.palette {
-		width: min(560px, 90vw);
-		background: var(--bg);
+	.dialog {
+		width: min(400px, 90vw);
+		background: var(--raised);
 		border: 1px solid var(--line);
 		border-radius: 14px;
 		box-shadow: var(--shadow);
-		overflow: hidden;
+		padding: 8px 18px 18px;
 	}
-	.palette input {
-		width: 100%;
-		border: 0;
-		outline: 0;
-		background: transparent;
-		color: var(--text);
-		font: inherit;
-		font-size: 16px;
-		padding: 16px 18px;
-		border-bottom: 1px solid var(--line);
-	}
-	.results {
-		max-height: 340px;
-		overflow-y: auto;
-		padding: 6px;
-	}
-	.result {
-		width: 100%;
+	.dialog header {
 		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		text-align: left;
-		padding: 9px 12px;
-		border-radius: 8px;
+		align-items: center;
+		justify-content: space-between;
+		height: 44px;
 	}
-	.result.on {
-		background: var(--active);
-		color: var(--active-text);
+	h3 {
+		margin: 0;
+		font-size: 14px;
 	}
-	.rt {
-		font-weight: 600;
+	.keys {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 12px 16px;
+		margin: 8px 0 0;
 	}
-	.rs {
-		font-size: 12.5px;
+	.keys dt {
 		color: var(--muted);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
-	.result.on .rs {
-		color: inherit;
-		opacity: 0.75;
+	.keys dd {
+		margin: 0;
+		display: flex;
+		gap: 4px;
+		justify-content: flex-end;
+	}
+	kbd {
+		font-family: var(--sans);
+		font-size: 11.5px;
+		min-width: 22px;
+		text-align: center;
+		padding: 2px 7px;
+		border-radius: 5px;
+		background: var(--selected);
+		color: var(--text);
+	}
+
+	.toast {
+		position: fixed;
+		left: 50%;
+		bottom: 56px;
+		transform: translateX(-50%);
+		background: var(--raised);
+		border: 1px solid var(--line);
+		border-radius: 9px;
+		box-shadow: var(--shadow);
+		padding: 8px 14px;
+		z-index: 20;
 	}
 
 	@media (max-width: 760px) {
-		.app {
-			grid-template-columns: 0 260px 1fr;
-		}
 		.sidebar {
 			display: none;
 		}

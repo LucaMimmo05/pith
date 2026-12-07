@@ -111,8 +111,44 @@ fn unique_id(dir: &Path, title: &str) -> String {
 fn list_notes() -> Result<Vec<Note>, String> {
     let dir = notes_dir()?;
     let state = load_state(&dir);
+    read_notes(&dir, &state)
+}
+
+#[tauri::command]
+fn list_trash() -> Result<Vec<Note>, String> {
+    let trash = notes_dir()?.join(".trash");
+    if !trash.exists() {
+        return Ok(Vec::new());
+    }
+    read_notes(&trash, &State::default())
+}
+
+/// Moves a note back out of `.trash`. Returns its new id.
+#[tauri::command]
+fn restore_note(id: String) -> Result<String, String> {
+    let dir = notes_dir()?;
+    let from = note_path(&dir.join(".trash"), &id)?;
+    let new_id = unique_id(&dir, &id);
+    fs::rename(&from, note_path(&dir, &new_id)?).map_err(|e| e.to_string())?;
+    Ok(new_id)
+}
+
+/// Permanently removes a note that is already in `.trash`.
+#[tauri::command]
+fn purge_note(id: String) -> Result<(), String> {
+    let dir = notes_dir()?;
+    fs::remove_file(note_path(&dir.join(".trash"), &id)?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn note_file_path(id: String) -> Result<String, String> {
+    let dir = notes_dir()?;
+    Ok(note_path(&dir, &id)?.to_string_lossy().into_owned())
+}
+
+fn read_notes(dir: &Path, state: &State) -> Result<Vec<Note>, String> {
     let mut notes = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
@@ -258,6 +294,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_notes,
+            list_trash,
+            restore_note,
+            purge_note,
+            note_file_path,
             create_note,
             save_note,
             delete_note,
