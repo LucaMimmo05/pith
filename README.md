@@ -1,6 +1,15 @@
-# Pith
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-light.svg">
+    <img src="assets/logo.svg" alt="Pith" height="90">
+  </picture>
+</p>
 
-Note veloci e pulite per Ubuntu. Ogni nota è un file Markdown in `~/Notes`, quindi restano tue e leggibili da qualsiasi programma.
+<p align="center"><b>Note veloci e pulite per Ubuntu.</b><br>Apri con una scorciatoia, scrivi, chiudi. Le note sono file Markdown tuoi.</p>
+
+## Perché Pith
+
+Ogni nota è un file Markdown in `~/Notes`, quindi restano tue e leggibili da qualsiasi programma.
 
 ## Funzioni
 
@@ -47,3 +56,7 @@ pnpm tauri build --no-bundle   # binario in src-tauri/target/release/pith
 `pnpm dev` apre solo l'interfaccia nel browser, con le note salvate in `localStorage`. Con `PITH_DIR=/percorso` l'app usa un'altra cartella al posto di `~/Notes`.
 
 Stack: Tauri 2, SvelteKit (Svelte 5), CodeMirror 6.
+
+## Licenza
+
+[MIT](LICENSE)
