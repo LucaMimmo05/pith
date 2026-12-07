@@ -7,6 +7,8 @@
 
 <p align="center"><b>Quick, clean notes for Ubuntu.</b><br>Hit a shortcut, write, close. Your notes are plain Markdown files.</p>
 
+<p align="center"><img src="assets/screenshot.png" alt="Pith: sidebar, note list and editor in the dark theme" width="860"></p>
+
 ## Why Pith
 
 Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable by any program, easy to sync with Syncthing, Dropbox or git, and never locked into an app.
