@@ -306,6 +306,18 @@
 	const imageRe = /^!\[([^\]]*)\]\((attachments\/[^)\s]+)\)$/;
 	const wikiRe = /\[\[([^\]\n]+)\]\]/g;
 
+	class BulletWidget extends WidgetType {
+		eq() {
+			return true;
+		}
+		toDOM() {
+			const dot = document.createElement('span');
+			dot.className = 'cm-bullet';
+			dot.textContent = '•';
+			return dot;
+		}
+	}
+
 	class ImageWidget extends WidgetType {
 		path: string;
 		alt: string;
@@ -382,6 +394,15 @@
 								hide(marks[0], marks[0] + 1);
 								hide(marks[1], node.to);
 							}
+							break;
+						}
+						case 'ListMark': {
+							// "-", "*" or "+" in a bullet list becomes a dot, unless it starts a checklist item or the cursor is on the line.
+							const mark = doc.sliceString(node.from, node.to);
+							if (parent !== 'ListItem' || !/^[-*+]$/.test(mark) || node.node.parent?.parent?.name !== 'BulletList') break;
+							const line = doc.lineAt(node.from);
+							if (isActive(node.from) || taskRe.test(line.text)) break;
+							out.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to));
 							break;
 						}
 						case 'Table': {
@@ -693,6 +714,7 @@
 		'.cm-table': { fontFamily: 'var(--mono)', fontSize: '0.9em', background: 'var(--code-bg)', padding: '0 10px !important' },
 		'.cm-table-head': { fontWeight: '600', borderRadius: '8px 8px 0 0', paddingTop: '2px !important' },
 		'.cm-table-sep, .cm-table-sep span': { color: 'var(--muted) !important', fontSize: '0.62em', lineHeight: '1.3', letterSpacing: '0.1em' },
+		'.cm-bullet': { color: 'var(--text)', display: 'inline-block', width: '1ch', textAlign: 'center', fontSize: '1.3em', lineHeight: '1' },
 		'.cm-wikilink': {
 			color: 'var(--accent-text)',
 			textDecoration: 'underline dotted',
