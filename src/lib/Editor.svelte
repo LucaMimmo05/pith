@@ -5,7 +5,7 @@
 	import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 	import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-	import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
+	import { syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language';
 	import { tags as t } from '@lezer/highlight';
 
 	let {
@@ -97,6 +97,80 @@
 			}
 			update(u: ViewUpdate) {
 				if (u.docChanged || u.viewportChanged) this.decorations = decorate(u.view);
+			}
+		},
+		{
+			decorations: (v) => v.decorations,
+			provide: (plugin) => EditorView.atomicRanges.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none)
+		}
+	);
+
+	// Markdown symbols disappear, except on the lines the cursor or selection is on.
+	function hideMarks(view: EditorView): DecorationSet {
+		const doc = view.state.doc;
+		const active = new Set<number>();
+		if (view.hasFocus && !readonly) {
+			for (const r of view.state.selection.ranges) {
+				for (let n = doc.lineAt(r.from).number; n <= doc.lineAt(r.to).number; n++) active.add(n);
+			}
+		}
+		const ranges: { from: number; to: number }[] = [];
+		const hide = (from: number, to: number) => {
+			if (to <= from) return;
+			if (active.has(doc.lineAt(from).number) || doc.lineAt(from).number !== doc.lineAt(to).number) return;
+			ranges.push({ from, to });
+		};
+		for (const { from, to } of view.visibleRanges) {
+			syntaxTree(view.state).iterate({
+				from,
+				to,
+				enter: (node) => {
+					const parent = node.node.parent?.name;
+					switch (node.name) {
+						case 'HeaderMark': {
+							const next = doc.sliceString(node.to, node.to + 1);
+							hide(node.from, node.to + (next === ' ' ? 1 : 0));
+							break;
+						}
+						case 'EmphasisMark':
+						case 'StrikethroughMark':
+							hide(node.from, node.to);
+							break;
+						case 'CodeMark':
+							if (parent === 'InlineCode') hide(node.from, node.to);
+							break;
+						case 'Link': {
+							// [text](url): hide the opening bracket, and everything from "]" on.
+							const marks: number[] = [];
+							for (let c = node.node.firstChild; c; c = c.nextSibling) {
+								if (c.name === 'LinkMark') marks.push(c.from);
+							}
+							if (marks.length >= 2 && doc.sliceString(marks[1], marks[1] + 2) === '](') {
+								hide(marks[0], marks[0] + 1);
+								hide(marks[1], node.to);
+							}
+							break;
+						}
+					}
+				}
+			});
+		}
+		return Decoration.set(
+			ranges.map((r) => Decoration.replace({}).range(r.from, r.to)),
+			true
+		);
+	}
+
+	const hiddenMarks = ViewPlugin.fromClass(
+		class {
+			decorations: DecorationSet;
+			constructor(view: EditorView) {
+				this.decorations = hideMarks(view);
+			}
+			update(u: ViewUpdate) {
+				if (u.docChanged || u.selectionSet || u.viewportChanged || u.focusChanged) {
+					this.decorations = hideMarks(u.view);
+				}
 			}
 		},
 		{
@@ -204,6 +278,7 @@
 					EditorState.readOnly.of(readonly),
 					placeholder('Start writing…'),
 					decorations,
+					hiddenMarks,
 					toggleTask,
 					theme,
 					EditorView.updateListener.of((u) => {
