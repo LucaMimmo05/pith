@@ -73,6 +73,85 @@
 		view.focus();
 	}
 
+	// ---- actions for the right-click menu ----
+	export const hasSelection = () => !!view && !view.state.selection.main.empty;
+
+	export function selectedText(): string {
+		if (!view) return '';
+		const { from, to } = view.state.selection.main;
+		return view.state.sliceDoc(from, to);
+	}
+
+	export function selectAll() {
+		if (!view) return;
+		view.focus();
+		view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+	}
+
+	export function replaceSelection(text: string) {
+		if (!view || readonly) return;
+		view.dispatch(view.state.replaceSelection(text));
+		view.focus();
+	}
+
+	/** Puts marks around the selection (or removes them if they are already there). */
+	export function wrapSelection(before: string, after = before) {
+		if (!view || readonly) return;
+		const { from, to } = view.state.selection.main;
+		const text = view.state.sliceDoc(from, to);
+		if (text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after)) {
+			view.dispatch({ changes: { from, to, insert: text.slice(before.length, text.length - after.length) } });
+		} else if (from === to) {
+			view.dispatch({ changes: { from, insert: before + after }, selection: { anchor: from + before.length } });
+		} else {
+			view.dispatch({
+				changes: { from, to, insert: before + text + after },
+				selection: { anchor: from + before.length, head: from + before.length + text.length }
+			});
+		}
+		view.focus();
+	}
+
+	export function insertLink() {
+		if (!view || readonly) return;
+		const { from, to } = view.state.selection.main;
+		const text = view.state.sliceDoc(from, to) || 'link';
+		const insert = `[${text}](url)`;
+		const start = from + text.length + 3;
+		view.dispatch({ changes: { from, to, insert }, selection: { anchor: start, head: start + 3 } });
+		view.focus();
+	}
+
+	/** Adds a prefix such as "- " to every selected line, or takes it off if all of them have it. */
+	export function toggleLinePrefix(prefix: string) {
+		if (!view || readonly) return;
+		const doc = view.state.doc;
+		const { from, to } = view.state.selection.main;
+		const lines = [];
+		for (let n = doc.lineAt(from).number; n <= doc.lineAt(to).number; n++) lines.push(doc.line(n));
+		const all = lines.every((l) => l.text.startsWith(prefix));
+		view.dispatch({
+			changes: lines.map((l) => (all ? { from: l.from, to: l.from + prefix.length } : { from: l.from, insert: prefix }))
+		});
+		view.focus();
+	}
+
+	/** Turns the selected lines into a heading of that level (or back into plain text if they already are one). */
+	export function setHeading(level: number) {
+		if (!view || readonly) return;
+		const doc = view.state.doc;
+		const { from, to } = view.state.selection.main;
+		const mark = '#'.repeat(level) + ' ';
+		const changes = [];
+		for (let n = doc.lineAt(from).number; n <= doc.lineAt(to).number; n++) {
+			const l = doc.line(n);
+			const old = /^#{1,6} ?/.exec(l.text)?.[0] ?? '';
+			changes.push({ from: l.from, to: l.from + old.length, insert: old === mark ? '' : mark });
+		}
+		view.dispatch({ changes });
+		view.focus();
+	}
+
 	/** Adds a #tag to the end of the note, on the last line if that line only holds tags. */
 	export function addTag(tag: string) {
 		if (!view) return;
@@ -734,7 +813,13 @@
 				extensions: [
 					history(),
 					drawSelection(),
-					keymap.of([...searchKeymap.filter((k) => k.key !== 'Mod-d'), ...defaultKeymap, ...historyKeymap, indentWithTab]),
+					// Ctrl+D belongs to the daily note; the editor must not use it to delete a character.
+						keymap.of([
+							{ key: 'Mod-d', run: () => true },
+							{ key: 'Mod-b', run: () => (wrapSelection('**'), true) },
+							{ key: 'Mod-i', run: () => (wrapSelection('*'), true) }
+						]),
+						keymap.of([...searchKeymap.filter((k) => k.key !== 'Mod-d'), ...defaultKeymap, ...historyKeymap, indentWithTab]),
 					markdown({ base: markdownLanguage, codeLanguages: languages }),
 					syntaxHighlighting(highlight),
 					EditorView.lineWrapping,

@@ -563,6 +563,11 @@ ${body}
 		const mod = e.ctrlKey || e.metaKey;
 		const key = e.key.toLowerCase();
 		if (showOmni && !(mod && key === 'k')) return; // the search window handles its own keys
+		if (ctx && e.key === 'Escape') {
+			e.preventDefault();
+			ctx = null;
+			return;
+		}
 		if (mod && key === 'k') {
 			e.preventDefault();
 			showOmni = !showOmni;
@@ -596,6 +601,125 @@ ${body}
 
 	function onWindowClick(e: MouseEvent) {
 		if (menu && !(e.target as Element).closest('[data-pop]')) menu = null;
+		ctx = null;
+	}
+
+	// ---- right-click menu: it depends on what you click ----
+	type Item = { label: string; hint?: string; run: () => void; danger?: boolean; off?: boolean } | 'sep';
+	let ctx = $state<{ x: number; y: number; items: Item[] } | null>(null);
+
+	async function clip(text: string, done: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+			say(done);
+		} catch {
+			say('Could not copy');
+		}
+	}
+
+	async function paste() {
+		try {
+			editor?.replaceSelection(await navigator.clipboard.readText());
+		} catch {
+			say('Press Ctrl+V to paste');
+		}
+	}
+
+	function editorItems(): Item[] {
+		const sel = editor?.hasSelection() ?? false;
+		const copy: Item[] = [
+			{ label: 'Copy', hint: 'Ctrl+C', off: !sel, run: () => clip(editor?.selectedText() ?? '', 'Copied') },
+			{ label: 'Select all', hint: 'Ctrl+A', run: () => editor?.selectAll() }
+		];
+		if (inTrash) return copy;
+		return [
+			{ label: 'Cut', hint: 'Ctrl+X', off: !sel, run: async () => { await clip(editor?.selectedText() ?? '', 'Cut'); editor?.replaceSelection(''); } },
+			...copy.slice(0, 1),
+			{ label: 'Paste', hint: 'Ctrl+V', run: paste },
+			copy[1],
+			'sep',
+			{ label: 'Bold', hint: 'Ctrl+B', run: () => editor?.wrapSelection('**') },
+			{ label: 'Italic', hint: 'Ctrl+I', run: () => editor?.wrapSelection('*') },
+			{ label: 'Strikethrough', run: () => editor?.wrapSelection('~~') },
+			{ label: 'Code', run: () => editor?.wrapSelection('`') },
+			{ label: 'Link', run: () => editor?.insertLink() },
+			'sep',
+			{ label: 'Heading 1', run: () => editor?.setHeading(1) },
+			{ label: 'Heading 2', run: () => editor?.setHeading(2) },
+			{ label: 'Bullet list', run: () => editor?.toggleLinePrefix('- ') },
+			{ label: 'Checklist', run: () => editor?.toggleLinePrefix('- [ ] ') },
+			{ label: 'Quote', run: () => editor?.toggleLinePrefix('> ') },
+			'sep',
+			{ label: 'Link to a note', hint: '[[', run: () => editor?.wrapSelection('[[', ']]') },
+			{ label: 'Add tag', run: openTagMenu },
+			{ label: 'Find in note', hint: 'Ctrl+F', run: () => editor?.openFind() }
+		];
+	}
+
+	function noteItems(uid: number): Item[] {
+		const onNote = (fn: () => unknown) => async () => {
+			await select(uid);
+			await fn();
+		};
+		if (inTrash) {
+			return [
+				{ label: 'Restore', run: onNote(restore) },
+				{ label: 'Copy file path', run: onNote(() => clip(filePath, 'Path copied')) }
+			];
+		}
+		const n = notes.find((x) => x.uid === uid);
+		return [
+			{ label: 'Open', run: () => select(uid) },
+			{ label: n?.pinned ? 'Unpin' : 'Pin to top', hint: 'Ctrl+Shift+P', run: onNote(togglePin) },
+			'sep',
+			{ label: 'Copy as Markdown', run: onNote(() => clip(selected?.content ?? '', 'Markdown copied')) },
+			{ label: 'Copy file path', run: onNote(() => clip(filePath, 'Path copied')) },
+			{ label: 'Export as HTML', run: onNote(exportHtml) },
+			{ label: 'Export as PDF', run: onNote(exportPdf) },
+			'sep',
+			{ label: 'Move to trash', danger: true, run: onNote(moveToTrash) }
+		];
+	}
+
+	function tagItems(tag: string): Item[] {
+		return [
+			{ label: `Show #${tag}`, run: () => go('all', tag) },
+			{ label: 'Rename or merge…', run: async () => { await go('all', tag); openRename(); } }
+		];
+	}
+
+	const generalItems = (): Item[] => [
+		{ label: 'New note', hint: 'Ctrl+N', run: newNote },
+		{ label: "Today's note", hint: 'Ctrl+D', run: openDaily },
+		{ label: 'Search every note', hint: 'Ctrl+K', run: openOmni },
+		'sep',
+		{ label: 'Settings', run: openSettings },
+		{ label: 'Keyboard shortcuts', hint: 'Ctrl+/', run: () => (showKeys = true) }
+	];
+
+	function onContext(e: MouseEvent) {
+		const t = e.target as HTMLElement;
+		if (t.closest('input, textarea, .overlay, .omni-overlay, .cm-panels')) return; // fields keep the system menu
+		e.preventDefault();
+		menu = null;
+		const noteEl = t.closest<HTMLElement>('[data-uid]');
+		const tagEl = t.closest<HTMLElement>('[data-tag]');
+		let items: Item[];
+		if (t.closest('.cm-editor') && selected) items = editorItems();
+		else if (noteEl) items = noteItems(Number(noteEl.dataset.uid));
+		else if (tagEl) items = tagItems(tagEl.dataset.tag!);
+		else items = generalItems();
+		const height = items.reduce((h, i) => h + (i === 'sep' ? 11 : 32), 12);
+		ctx = {
+			x: Math.max(8, Math.min(e.clientX, window.innerWidth - 236)),
+			y: Math.max(8, Math.min(e.clientY, window.innerHeight - height - 8)),
+			items
+		};
+	}
+
+	function runItem(item: Exclude<Item, 'sep'>) {
+		ctx = null;
+		if (!item.off) item.run();
 	}
 
 	onMount(() => {
@@ -636,7 +760,7 @@ ${body}
 	});
 </script>
 
-<svelte:window onkeydown={onKey} onclick={onWindowClick} />
+<svelte:window onkeydown={onKey} onclick={onWindowClick} oncontextmenu={onContext} onblur={() => (ctx = null)} />
 
 <div class="app" style:grid-template-columns="{sidebarOpen ? '220px' : '60px'} {listOpen ? '312px' : '0px'} minmax(0, 1fr)">
 	<aside class="sidebar" class:rail={!sidebarOpen} aria-label="Navigation">
@@ -661,7 +785,7 @@ ${body}
 			{#if tags.length}
 				<div class="group">Tags</div>
 				{#each tags as [tag, count] (tag)}
-					<button class="nav" title={`#${tag}`} class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
+					<button class="nav" data-tag={tag} title={`#${tag}`} class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
 						<span class="mk" style:--c={tagColour(tag)}></span><span class="grow ell">{tag}</span><span class="count">{count}</span>
 					</button>
 				{/each}
@@ -704,7 +828,7 @@ ${body}
 				{#each g.items as n (n.uid)}
 					{@const m = metas.get(n.uid)}
 					{@const colour = tagColour(m?.tags[0])}
-					<button class="note" class:on={n.uid === selectedUid} onclick={() => select(n.uid)}>
+					<button class="note" data-uid={n.uid} class:on={n.uid === selectedUid} onclick={() => select(n.uid)}>
 						<span class="mk" style:--c={colour}></span>
 						<span class="body">
 							<span class="title">{m?.title}</span>
@@ -863,8 +987,8 @@ ${body}
 					</div>
 				</div>
 				<div class="pref">
-					<div class="what"><strong>Text size</strong></div>
-					<div class="seg" role="radiogroup" aria-label="Text size">
+					<div class="what"><strong>Interface size</strong></div>
+					<div class="seg" role="radiogroup" aria-label="Interface size">
 						{#each [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']] as [v, label] (v)}
 							<button role="radio" aria-checked={settings.size === v} class:on={settings.size === v} onclick={() => change({ size: v as Settings['size'] })}>{label}</button>
 						{/each}
@@ -917,6 +1041,20 @@ ${body}
 
 {#if showOmni}
 	<Omni {notes} onopen={openResult} onclose={() => { showOmni = false; editor?.focus(); }} />
+{/if}
+
+{#if ctx}
+	<div class="ctx" role="menu" tabindex="-1" style:left="{ctx.x}px" style:top="{ctx.y}px" onmousedown={(e) => e.preventDefault()}>
+		{#each ctx.items as item}
+			{#if item === 'sep'}
+				<div class="sep"></div>
+			{:else}
+				<button role="menuitem" class:danger={item.danger} disabled={item.off} onclick={(e) => { e.stopPropagation(); runItem(item); }}>
+					<span>{item.label}</span>{#if item.hint}<kbd>{item.hint}</kbd>{/if}
+				</button>
+			{/if}
+		{/each}
+	</div>
 {/if}
 
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}
@@ -1697,6 +1835,43 @@ ${body}
 		color: var(--text);
 	}
 
+	.ctx {
+		position: fixed;
+		z-index: 40;
+		width: 228px;
+		padding: 6px;
+		background: var(--raised);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		box-shadow: var(--shadow);
+	}
+	.ctx button {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		height: 32px;
+		padding: 0 10px;
+		border-radius: 7px;
+		text-align: left;
+	}
+	.ctx button:hover:not(:disabled) {
+		background: var(--hover);
+	}
+	.ctx button:disabled {
+		color: var(--faint);
+		cursor: default;
+	}
+	.ctx button.danger {
+		color: var(--red);
+	}
+	.ctx kbd {
+		background: none;
+		padding: 0;
+		color: var(--faint);
+		font-size: 11.5px;
+	}
 	.toast {
 		position: fixed;
 		left: 50%;

@@ -106,6 +106,9 @@ const mock = {
 		void days;
 		return 0;
 	},
+	async set_zoom({ factor }: { factor: number }) {
+		void factor;
+	},
 	async pick_folder(): Promise<string | null> {
 		return window.prompt('Folder (browser preview only)', '/home/you/Notes');
 	},
@@ -144,6 +147,7 @@ export const api = {
 	exportNote: (name: string, ext: string, content: string) => call<string>('export_note', { name, ext, content }),
 	exportPdf: (name: string) => call<string>('export_pdf', { name }),
 	purgeOldTrash: (days: number) => call<number>('purge_old_trash', { days }),
+	setZoom: (factor: number) => call<void>('set_zoom', { factor }),
 	pickFolder: () => call<string | null>('pick_folder'),
 	autostart: () => call<boolean>('get_autostart'),
 	setAutostart: (on: boolean) => call<void>('set_autostart', { on }),

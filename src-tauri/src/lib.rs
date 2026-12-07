@@ -374,6 +374,12 @@ async fn pick_folder() -> Result<Option<String>, String> {
     Err("Folder picker is not available here".into())
 }
 
+/// Scales the whole interface of the calling window (1.0 is normal size).
+#[tauri::command]
+async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<(), String> {
+    window.set_zoom(factor.clamp(0.5, 3.0)).map_err(|e| e.to_string())
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -642,6 +648,7 @@ pub fn run() {
             hide_window,
             purge_old_trash,
             pick_folder,
+            set_zoom,
             get_autostart,
             set_autostart,
             quit_app
