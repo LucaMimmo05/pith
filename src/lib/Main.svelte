@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { api } from '$lib/api';
+	import { api, type Version } from '$lib/api';
 	import Editor from '$lib/Editor.svelte';
 	import Icon from '$lib/Icon.svelte';
 	import { marked } from 'marked';
@@ -25,6 +25,10 @@
 	let showSettings = $state(false);
 	let showOmni = $state(false);
 	let showRename = $state(false);
+	let showHistory = $state(false);
+	let versions = $state<Version[]>([]);
+	let pickedTime = $state<number | null>(null);
+	let pickedText = $state('');
 	let renameInput = $state('');
 	let settings = $state<Settings>(loadSettings());
 	let autostart = $state(false);
@@ -353,6 +357,40 @@ ${body}
 		} catch {}
 	}
 
+	// ---- version history ----
+	const whenText = (secs: number) =>
+		new Date(secs * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+	async function openHistory() {
+		if (!selected || inTrash) return;
+		menu = null;
+		await flush();
+		versions = await api.versions(selected.id).catch(() => []);
+		pickedTime = null;
+		pickedText = '';
+		showHistory = true;
+		if (versions[0]) await pickVersion(versions[0].time);
+	}
+
+	async function pickVersion(time: number) {
+		if (!selected) return;
+		pickedTime = time;
+		pickedText = await api.version(selected.id, time).catch(() => '');
+	}
+
+	async function restoreVersion() {
+		if (!selected || pickedTime === null) return;
+		const note = selected;
+		quiet();
+		await api.snapshot(note.id).catch(() => {}); // today's text stays in the history too
+		note.content = pickedText;
+		note.modified = Math.floor(Date.now() / 1000);
+		editor?.setValue(pickedText);
+		await queueSave(note.uid);
+		showHistory = false;
+		say('Version restored');
+	}
+
 	// ---- renaming or merging a tag across all notes ----
 	function openRename() {
 		if (!tagFilter) return;
@@ -594,6 +632,7 @@ ${body}
 			if (showKeys) showKeys = false;
 			else if (showSettings) showSettings = false;
 			else if (showRename) showRename = false;
+			else if (showHistory) showHistory = false;
 			else if (menu) menu = null;
 			else hideWindow();
 		}
@@ -652,7 +691,8 @@ ${body}
 			'sep',
 			{ label: 'Link to a note', hint: '[[', run: () => editor?.wrapSelection('[[', ']]') },
 			{ label: 'Add tag', run: openTagMenu },
-			{ label: 'Find in note', hint: 'Ctrl+F', run: () => editor?.openFind() }
+			{ label: 'Find in note', hint: 'Ctrl+F', run: () => editor?.openFind() },
+			{ label: 'Version history', run: openHistory }
 		];
 	}
 
@@ -676,6 +716,7 @@ ${body}
 			{ label: 'Copy file path', run: onNote(() => clip(filePath, 'Path copied')) },
 			{ label: 'Export as HTML', run: onNote(exportHtml) },
 			{ label: 'Export as PDF', run: onNote(exportPdf) },
+			{ label: 'Version history', run: onNote(openHistory) },
 			'sep',
 			{ label: 'Move to trash', danger: true, run: onNote(moveToTrash) }
 		];
@@ -736,6 +777,7 @@ ${body}
 			})
 			.catch(() => {});
 		const unlisten: Promise<() => void>[] = [
+			api.on('tray-quit', () => flush().then(() => api.quit())),
 			api.on('window-hidden', () => {
 				flush();
 			})
@@ -882,6 +924,7 @@ ${body}
 					<span>Pin to top</span><span class="box" class:checked={selected.pinned}>{#if selected.pinned}<Icon name="check" size={13} />{/if}</span>
 				</button>
 				<button role="menuitem" onclick={openTagMenu}><span>Add tag</span><Icon name="hash" size={15} /></button>
+				<button role="menuitem" onclick={openHistory}><span>Version history</span><Icon name="restore" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
 				<button role="menuitem" onclick={exportHtml}><span>Export as HTML</span><Icon name="file" size={15} /></button>
 				<button role="menuitem" onclick={exportPdf}><span>Export as PDF</span><Icon name="file" size={15} /></button>
@@ -1015,6 +1058,38 @@ ${body}
 					{#if folderError}<p class="err">{folderError}</p>{/if}
 				</div>
 			</div>
+		</div>
+	</div>
+{/if}
+
+{#if showHistory && selected}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="overlay" onclick={() => (showHistory = false)}>
+		<div class="dialog history" role="dialog" tabindex="-1" aria-label="Version history" onclick={(e) => e.stopPropagation()}>
+			<header>
+				<h3 class="display">Version history</h3>
+				<button class="icon" aria-label="Close" onclick={() => (showHistory = false)}><Icon name="close" /></button>
+			</header>
+			{#if versions.length}
+				<div class="vbody">
+					<div class="vlist">
+						{#each versions as v (v.time)}
+							<button class="vrow" class:on={v.time === pickedTime} onclick={() => pickVersion(v.time)}>
+								<span class="vwhen">{whenText(v.time)}</span>
+								<span class="vprev ell">{v.preview || 'Empty'}</span>
+								<span class="vwords">{v.words} {v.words === 1 ? 'word' : 'words'}</span>
+							</button>
+						{/each}
+					</div>
+					<pre class="vtext">{pickedText}</pre>
+				</div>
+				<div class="actions">
+					<button type="button" class="text" onclick={() => (showHistory = false)}>Close</button>
+					<button type="button" class="primary" disabled={pickedTime === null} onclick={restoreVersion}>Restore this version</button>
+				</div>
+			{:else}
+				<p class="vnone">No earlier versions yet. While you write, Pith keeps a copy of each note every few minutes.</p>
+			{/if}
 		</div>
 	</div>
 {/if}
@@ -1438,6 +1513,70 @@ ${body}
 	}
 	.linkchip:hover {
 		background: var(--press);
+	}
+	.dialog.history {
+		width: min(760px, 94vw);
+	}
+	.vbody {
+		display: grid;
+		grid-template-columns: 220px minmax(0, 1fr);
+		gap: 12px;
+		height: min(420px, 56vh);
+		margin-top: 6px;
+	}
+	.vlist {
+		overflow-y: auto;
+		display: grid;
+		align-content: start;
+		gap: 2px;
+	}
+	.vrow {
+		display: grid;
+		gap: 2px;
+		padding: 8px 10px;
+		border-radius: 8px;
+		text-align: left;
+		min-width: 0;
+	}
+	.vrow:hover {
+		background: var(--hover);
+	}
+	.vrow.on {
+		background: var(--selected);
+		box-shadow: inset 2px 0 0 var(--accent);
+	}
+	.vwhen {
+		font-weight: 500;
+	}
+	.vprev,
+	.vwords {
+		color: var(--muted);
+		font-size: 12px;
+	}
+	.vtext {
+		margin: 0;
+		padding: 12px 14px;
+		overflow: auto;
+		border-radius: 10px;
+		background: var(--field);
+		font: 13px/1.6 var(--sans);
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.vnone {
+		margin: 8px 4px 12px;
+		color: var(--muted);
+		line-height: 1.5;
+	}
+	.history .actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
+		margin-top: 12px;
+	}
+	.primary:disabled {
+		opacity: 0.4;
+		cursor: default;
 	}
 	.dialog.wide {
 		width: min(520px, 92vw);

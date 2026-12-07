@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
+export type Version = { time: number; preview: string; words: number };
 export type RawNote = { id: string; content: string; modified: number; pinned: boolean };
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -12,6 +13,9 @@ const store = (n: RawNote[]) => localStorage.setItem(KEY, JSON.stringify(n));
 const TRASH = 'pith-mock-trash';
 const loadTrash = (): RawNote[] => JSON.parse(localStorage.getItem(TRASH) ?? '[]');
 const now = () => Math.floor(Date.now() / 1000);
+
+const histories = (): Record<string, { time: number; text: string }[]> =>
+	JSON.parse(localStorage.getItem('pith-mock-hist') ?? '{}');
 
 const mock = {
 	async list_notes(): Promise<RawNote[]> {
@@ -106,6 +110,20 @@ const mock = {
 		void days;
 		return 0;
 	},
+	async list_versions({ id }: { id: string }): Promise<Version[]> {
+		return histories()[id]?.map((v) => ({ time: v.time, preview: v.text.split('\n').find((l) => l.trim()) ?? '', words: v.text.split(/\s+/).filter(Boolean).length })) ?? [];
+	},
+	async read_version({ id, time }: { id: string; time: number }): Promise<string> {
+		return histories()[id]?.find((v) => v.time === time)?.text ?? '';
+	},
+	async snapshot_note({ id }: { id: string }) {
+		const text = load().find((n) => n.id === id)?.content;
+		if (!text?.trim()) return;
+		const all = histories();
+		const list = (all[id] ??= []);
+		if (list[0]?.text !== text) list.unshift({ time: now(), text });
+		localStorage.setItem('pith-mock-hist', JSON.stringify(all));
+	},
 	async set_zoom({ factor }: { factor: number }) {
 		void factor;
 	},
@@ -147,6 +165,9 @@ export const api = {
 	exportNote: (name: string, ext: string, content: string) => call<string>('export_note', { name, ext, content }),
 	exportPdf: (name: string) => call<string>('export_pdf', { name }),
 	purgeOldTrash: (days: number) => call<number>('purge_old_trash', { days }),
+	versions: (id: string) => call<Version[]>('list_versions', { id }),
+	version: (id: string, time: number) => call<string>('read_version', { id, time }),
+	snapshot: (id: string) => call<void>('snapshot_note', { id }),
 	setZoom: (factor: number) => call<void>('set_zoom', { factor }),
 	pickFolder: () => call<string | null>('pick_folder'),
 	autostart: () => call<boolean>('get_autostart'),

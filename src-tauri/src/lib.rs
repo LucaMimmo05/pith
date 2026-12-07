@@ -5,7 +5,11 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    Emitter, Manager, WindowEvent,
+};
 
 const DEFAULT_TITLE: &str = "New note";
 
@@ -227,6 +231,97 @@ fn note_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{id}.md")))
 }
 
+// ---- version history: copies of a note's earlier text in `.history/<note>/<time>.md` ----
+const SNAPSHOT_EVERY: u64 = 300; // seconds between automatic copies
+const KEEP_VERSIONS: usize = 60;
+
+fn history_dir(dir: &Path, id: &str) -> PathBuf {
+    dir.join(".history").join(id)
+}
+
+/// Times of the saved versions of a note, newest first.
+fn version_times(dir: &Path, id: &str) -> Vec<u64> {
+    let mut out: Vec<u64> = fs::read_dir(history_dir(dir, id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.path().file_stem()?.to_str()?.parse().ok())
+        .collect();
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out
+}
+
+/// Keeps a copy of `content` unless it is blank, unchanged, or a copy was made a moment ago.
+fn snapshot(dir: &Path, id: &str, content: &str, force: bool) {
+    if content.trim().is_empty() {
+        return;
+    }
+    let mut times = version_times(dir, id);
+    if let Some(&last) = times.first() {
+        let same = fs::read_to_string(history_dir(dir, id).join(format!("{last}.md"))).is_ok_and(|t| t == content);
+        if same || (!force && now().saturating_sub(last) < SNAPSHOT_EVERY) {
+            return;
+        }
+    }
+    let h = history_dir(dir, id);
+    if fs::create_dir_all(&h).is_err() {
+        return;
+    }
+    let t = now();
+    if fs::write(h.join(format!("{t}.md")), content).is_err() {
+        return;
+    }
+    times.insert(0, t);
+    for old in times.into_iter().skip(KEEP_VERSIONS) {
+        let _ = fs::remove_file(h.join(format!("{old}.md")));
+    }
+}
+
+/// A note was renamed or trashed: its history follows it.
+fn move_history(dir: &Path, from: &str, to: &str) {
+    let (a, b) = (history_dir(dir, from), history_dir(dir, to));
+    if from != to && a.exists() && !b.exists() {
+        let _ = fs::rename(a, b);
+    }
+}
+
+#[derive(Serialize)]
+struct Version {
+    time: u64,
+    preview: String,
+    words: usize,
+}
+
+#[tauri::command]
+fn list_versions(id: String) -> Result<Vec<Version>, String> {
+    let dir = notes_dir()?;
+    note_path(&dir, &id)?;
+    Ok(version_times(&dir, &id)
+        .into_iter()
+        .map(|time| {
+            let text = fs::read_to_string(history_dir(&dir, &id).join(format!("{time}.md"))).unwrap_or_default();
+            let preview = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(80).collect();
+            Version { time, preview, words: text.split_whitespace().count() }
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn read_version(id: String, time: u64) -> Result<String, String> {
+    let dir = notes_dir()?;
+    note_path(&dir, &id)?;
+    fs::read_to_string(history_dir(&dir, &id).join(format!("{time}.md"))).map_err(|e| e.to_string())
+}
+
+/// Keeps the note as it is now in its history (used just before restoring an older version).
+#[tauri::command]
+fn snapshot_note(id: String) -> Result<(), String> {
+    let dir = notes_dir()?;
+    let text = fs::read_to_string(note_path(&dir, &id)?).map_err(|e| e.to_string())?;
+    snapshot(&dir, &id, &text, true);
+    Ok(())
+}
+
 fn state_path(dir: &Path) -> PathBuf {
     dir.join(".pith.json")
 }
@@ -320,6 +415,7 @@ fn restore_note(id: String) -> Result<String, String> {
     let from = note_path(&dir.join(".trash"), &id)?;
     let new_id = unique_id(&dir, &id);
     fs::rename(&from, note_path(&dir, &new_id)?).map_err(|e| e.to_string())?;
+    move_history(&dir, &id, &new_id);
     let mut state = load_state(&dir);
     if state.trashed.remove(&id).is_some() {
         save_state(&dir, &state)?;
@@ -332,6 +428,7 @@ fn restore_note(id: String) -> Result<String, String> {
 fn purge_note(id: String) -> Result<(), String> {
     let dir = notes_dir()?;
     fs::remove_file(note_path(&dir.join(".trash"), &id)?).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(history_dir(&dir, &id));
     let mut state = load_state(&dir);
     if state.trashed.remove(&id).is_some() {
         save_state(&dir, &state)?;
@@ -407,6 +504,7 @@ fn purge_old_trash(days: u64) -> Result<usize, String> {
         };
         let at = *state.trashed.entry(id.clone()).or_insert(t);
         if t.saturating_sub(at) > days * 86_400 && fs::remove_file(&path).is_ok() {
+            let _ = fs::remove_dir_all(history_dir(&dir, &id));
             removed += 1;
         } else {
             present.push(id);
@@ -497,6 +595,11 @@ fn create_note() -> Result<Note, String> {
 fn save_note(id: String, content: String) -> Result<String, String> {
     let dir = notes_dir()?;
     let old = note_path(&dir, &id)?;
+    if let Ok(before) = fs::read_to_string(&old) {
+        if before != content {
+            snapshot(&dir, &id, &before, false);
+        }
+    }
     fs::write(&old, &content).map_err(|e| e.to_string())?;
 
     let title = title_from(&content);
@@ -506,6 +609,7 @@ fn save_note(id: String, content: String) -> Result<String, String> {
     let new_id = unique_id(&dir, &title);
     let new = note_path(&dir, &new_id)?;
     fs::rename(&old, &new).map_err(|e| e.to_string())?;
+    move_history(&dir, &id, &new_id);
 
     let mut state = load_state(&dir);
     if let Some(slot) = state.pinned.iter_mut().find(|p| **p == id) {
@@ -534,6 +638,7 @@ fn delete_note(id: String) -> Result<(), String> {
     state.pinned.retain(|p| *p != id);
     if let Some(stem) = target.file_stem().and_then(|s| s.to_str()) {
         state.trashed.insert(stem.to_string(), now());
+        move_history(&dir, &id, stem);
     }
     save_state(&dir, &state)
 }
@@ -611,6 +716,30 @@ pub fn run() {
             }
         }))
         .setup(|app| {
+            // The tray icon keeps Pith reachable while its windows are hidden.
+            let open = MenuItem::with_id(app, "open", "Open Pith", true, None::<&str>)?;
+            let quick = MenuItem::with_id(app, "quick", "Quick note", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &quick, &quit])?;
+            let mut tray = TrayIconBuilder::new()
+                .tooltip("Pith")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => show_window(app, "main"),
+                    "quick" => show_quick(app),
+                    // The note window saves what is still pending, then quits.
+                    "quit" => {
+                        let _ = app.emit_to("main", "tray-quit", ());
+                    }
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            if let Err(e) = tray.build(app) {
+                eprintln!("tray icon unavailable: {e}");
+            }
+
             let args: Vec<String> = std::env::args().collect();
             if args.iter().any(|a| a == "--new") {
                 show_quick(app.handle());
@@ -647,6 +776,9 @@ pub fn run() {
             open_notes_dir,
             hide_window,
             purge_old_trash,
+            list_versions,
+            read_version,
+            snapshot_note,
             pick_folder,
             set_zoom,
             get_autostart,
@@ -655,4 +787,25 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_keeps_and_follows_a_note() {
+        let dir = std::env::temp_dir().join(format!("pith-test-{}", now()));
+        fs::create_dir_all(&dir).unwrap();
+        snapshot(&dir, "A", "first", false);
+        snapshot(&dir, "A", "second", false); // too soon, skipped
+        assert_eq!(version_times(&dir, "A").len(), 1);
+        snapshot(&dir, "A", "second", true); // forced
+        assert_eq!(version_times(&dir, "A").len(), 1 + usize::from(now() > version_times(&dir, "A")[0]));
+        snapshot(&dir, "A", "   ", true); // blank is ignored
+        move_history(&dir, "A", "B");
+        assert!(version_times(&dir, "A").is_empty());
+        assert!(!version_times(&dir, "B").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
