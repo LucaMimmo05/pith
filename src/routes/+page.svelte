@@ -221,17 +221,40 @@
 
 	const escapeHtml = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
-	async function exportHtml() {
-		if (!selected) return;
-		menu = null;
-		const title = metas.get(selected.uid)?.title ?? selected.id;
-		let body = marked.parse(selected.content, { async: false, gfm: true }) as string;
-		// Pasted images are embedded so the file stands on its own.
+	/** The note as HTML, with pasted images embedded so it stands on its own. */
+	async function renderBody(content: string) {
+		const plain = content.replace(/\[\[([^\]\n]+)\]\]/g, '$1'); // [[links]] become plain titles
+		let body = marked.parse(plain, { async: false, gfm: true }) as string;
 		for (const path of new Set([...body.matchAll(/src="(attachments\/[^"]+)"/g)].map((m) => m[1]))) {
 			try {
 				body = body.split(`src="${path}"`).join(`src="${await api.attachment(path)}"`);
 			} catch {}
 		}
+		return body;
+	}
+
+	let printHtml = $state('');
+
+	async function exportPdf() {
+		if (!selected) return;
+		menu = null;
+		const title = metas.get(selected.uid)?.title ?? selected.id;
+		try {
+			printHtml = await renderBody(selected.content);
+			await tick();
+			await new Promise((r) => setTimeout(r, 400)); // let images decode before printing
+			const path = await api.exportPdf(title);
+			say(`Saved to ${path.replace(/^\/home\/[^/]+/, '~')}`);
+		} catch {
+			say('Could not export');
+		}
+	}
+
+	async function exportHtml() {
+		if (!selected) return;
+		menu = null;
+		const title = metas.get(selected.uid)?.title ?? selected.id;
+		const body = await renderBody(selected.content);
 		const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
@@ -615,6 +638,7 @@ ${body}
 				<button role="menuitem" onclick={openTagMenu}><span>Add tag</span><Icon name="hash" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
 				<button role="menuitem" onclick={exportHtml}><span>Export as HTML</span><Icon name="file" size={15} /></button>
+				<button role="menuitem" onclick={exportPdf}><span>Export as PDF</span><Icon name="file" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(filePath, 'Path copied')}><span>Copy file path</span><Icon name="copy" size={15} /></button>
 				<div class="sep"></div>
 				<button role="menuitem" class="danger" onclick={moveToTrash}><span>Move to trash</span><Icon name="trash" size={15} /></button>
@@ -685,6 +709,8 @@ ${body}
 		</div>
 	</div>
 {/if}
+
+<article class="print-root" aria-hidden="true">{@html printHtml}</article>
 
 {#if showFolder}
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -1325,6 +1351,84 @@ ${body}
 	@media (max-width: 760px) {
 		.sidebar {
 			display: none;
+		}
+	}
+
+	/* The PDF export prints this article and nothing else. */
+	.print-root {
+		display: none;
+	}
+	@media print {
+		:global(html),
+		:global(body) {
+			height: auto;
+			overflow: visible;
+			background: #fff;
+		}
+		.app,
+		.overlay,
+		.toast {
+			display: none !important;
+		}
+		.print-root {
+			display: block;
+			color: #1f1e1c;
+			font: 11pt/1.65 var(--sans);
+		}
+		.print-root :global(h1) {
+			font-size: 22pt;
+			line-height: 1.25;
+			margin: 0 0 14pt;
+		}
+		.print-root :global(h2) {
+			font-size: 15pt;
+			margin: 18pt 0 6pt;
+		}
+		.print-root :global(h3) {
+			font-size: 12.5pt;
+			margin: 14pt 0 4pt;
+		}
+		.print-root :global(h1),
+		.print-root :global(h2),
+		.print-root :global(h3) {
+			break-after: avoid;
+		}
+		.print-root :global(p),
+		.print-root :global(li) {
+			orphans: 3;
+			widows: 3;
+		}
+		.print-root :global(a) {
+			color: #946400;
+		}
+		.print-root :global(img) {
+			max-width: 100%;
+			break-inside: avoid;
+			border-radius: 6pt;
+		}
+		.print-root :global(code) {
+			font-family: var(--mono);
+			font-size: 0.92em;
+			background: #f1efea;
+			padding: 0.1em 0.35em;
+			border-radius: 3pt;
+		}
+		.print-root :global(pre) {
+			background: #f1efea;
+			padding: 10pt;
+			border-radius: 6pt;
+			white-space: pre-wrap;
+			break-inside: avoid;
+		}
+		.print-root :global(pre code) {
+			background: none;
+			padding: 0;
+		}
+		.print-root :global(blockquote) {
+			margin: 0;
+			padding-left: 12pt;
+			border-left: 3pt solid #f2c14e;
+			color: #76736c;
 		}
 	}
 </style>

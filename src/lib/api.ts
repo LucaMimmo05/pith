@@ -98,6 +98,10 @@ const mock = {
 	async export_note({ name, ext }: { name: string; ext: string; content: string }): Promise<string> {
 		return `/home/you/Downloads/${name}.${ext}`;
 	},
+	async export_pdf({ name }: { name: string }): Promise<string> {
+		window.print();
+		return `/home/you/Downloads/${name}.pdf`;
+	},
 	async launched_with_new() {
 		return false;
 	},
@@ -128,6 +132,7 @@ export const api = {
 	attach: (data: string, ext: string) => call<string>('save_attachment', { data, ext }),
 	attachment: (path: string) => call<string>('read_attachment', { path }),
 	exportNote: (name: string, ext: string, content: string) => call<string>('export_note', { name, ext, content }),
+	exportPdf: (name: string) => call<string>('export_pdf', { name }),
 	launchedWithNew: () => call<boolean>('launched_with_new'),
 	openFolder: () => call<void>('open_notes_dir'),
 	hide: () => call<void>('hide_window'),

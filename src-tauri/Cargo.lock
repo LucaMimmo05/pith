@@ -2480,11 +2480,13 @@ name = "pith"
 version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "webkit2gtk",
 ]
 
 [[package]]

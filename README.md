@@ -23,7 +23,7 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 - Paste or drop images; they are stored in `~/Notes/attachments`.
 - Instant search across notes with `Ctrl+K`, and find in the open note with `Ctrl+F`.
 - Edits made by other programs show up on their own, so syncing the folder just works.
-- Export a note as HTML, and choose any folder for your notes.
+- Export a note as HTML or PDF, and choose any folder for your notes.
 - Light and dark theme, following your system.
 - Small and fast: a ~6 MB native binary (Tauri), no Electron.
 

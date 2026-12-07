@@ -131,12 +131,8 @@ fn read_attachment(path: String) -> Result<String, String> {
     Ok(format!("data:{mime};base64,{}", B64.encode(bytes)))
 }
 
-/// Writes an exported copy of a note to the Downloads folder. Returns the file path.
-#[tauri::command]
-fn export_note(name: String, ext: String, content: String) -> Result<String, String> {
-    if !["html", "md"].contains(&ext.as_str()) {
-        return Err("unsupported export type".into());
-    }
+/// A free file name in the Downloads folder, like `Title.html` or `Title 2.html`.
+fn download_path(name: &str, ext: &str) -> Result<PathBuf, String> {
     let dir = home()?.join("Downloads");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stem: String = name
@@ -151,8 +147,74 @@ fn export_note(name: String, ext: String, content: String) -> Result<String, Str
         file = dir.join(format!("{stem} {n}.{ext}"));
         n += 1;
     }
+    Ok(file)
+}
+
+/// Writes an exported copy of a note to the Downloads folder. Returns the file path.
+#[tauri::command]
+fn export_note(name: String, ext: String, content: String) -> Result<String, String> {
+    if !["html", "md"].contains(&ext.as_str()) {
+        return Err("unsupported export type".into());
+    }
+    let file = download_path(&name, &ext)?;
     fs::write(&file, content).map_err(|e| e.to_string())?;
     Ok(file.to_string_lossy().into_owned())
+}
+
+/// Prints the page (through its print stylesheet) to a PDF in Downloads, with no dialog.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn export_pdf(window: tauri::WebviewWindow, name: String) -> Result<String, String> {
+    use gtk::prelude::*;
+    use webkit2gtk::{PrintOperation, PrintOperationExt};
+
+    let file = download_path(&name, "pdf")?;
+    let uri = gtk::gio::File::for_path(&file).uri().to_string();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    window
+        .with_webview(move |webview| {
+            let wv = webview.inner();
+            let settings = gtk::PrintSettings::new();
+            settings.set_printer("Print to File");
+            settings.set("output-file-format", Some("pdf"));
+            settings.set("output-uri", Some(&uri));
+            let setup = gtk::PageSetup::new();
+            setup.set_paper_size(&gtk::PaperSize::new(Some("iso_a4")));
+            for set in [
+                gtk::PageSetup::set_top_margin,
+                gtk::PageSetup::set_bottom_margin,
+                gtk::PageSetup::set_left_margin,
+                gtk::PageSetup::set_right_margin,
+            ] {
+                set(&setup, 18.0, gtk::Unit::Mm);
+            }
+            let op = PrintOperation::builder()
+                .web_view(&wv)
+                .print_settings(&settings)
+                .page_setup(&setup)
+                .build();
+            let done = tx.clone();
+            op.connect_finished(move |_| {
+                let _ = done.send(Ok(()));
+            });
+            let failed = tx.clone();
+            op.connect_failed(move |_, e| {
+                let _ = failed.send(Err(e.to_string()));
+            });
+            op.print();
+        })
+        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(60)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "printing timed out".to_string())??;
+    Ok(file.to_string_lossy().into_owned())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+async fn export_pdf(_name: String) -> Result<String, String> {
+    Err("PDF export is only available on Linux".into())
 }
 
 fn note_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
@@ -434,6 +496,7 @@ pub fn run() {
             save_attachment,
             read_attachment,
             export_note,
+            export_pdf,
             list_notes,
             list_trash,
             restore_note,

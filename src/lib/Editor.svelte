@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { EditorState, RangeSetBuilder } from '@codemirror/state';
 	import { EditorView, keymap, drawSelection, placeholder, Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
+	import type { Panel } from '@codemirror/view';
 	import type { Range } from '@codemirror/state';
 	import { api } from './api';
 	import type { DecorationSet, ViewUpdate } from '@codemirror/view';
@@ -9,7 +10,17 @@
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 	import { syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language';
 	import { tags as t } from '@lezer/highlight';
-	import { search, searchKeymap, openSearchPanel } from '@codemirror/search';
+	import {
+		search,
+		searchKeymap,
+		openSearchPanel,
+		closeSearchPanel,
+		SearchQuery,
+		setSearchQuery,
+		getSearchQuery,
+		findNext,
+		findPrevious
+	} from '@codemirror/search';
 	import { autocompletion } from '@codemirror/autocomplete';
 	import type { CompletionContext } from '@codemirror/autocomplete';
 
@@ -43,6 +54,9 @@
 		if (!view) return;
 		view.focus();
 		openSearchPanel(view);
+		const field = view.dom.querySelector<HTMLInputElement>('.pith-find input');
+		field?.focus();
+		field?.select();
 	}
 
 	export function focus() {
@@ -76,6 +90,110 @@
 	$effect(() => {
 		host?.style.setProperty('--c', tint);
 	});
+
+	// A compact find bar: field, "2 of 5", previous, next, match case, close.
+	function createFindPanel(view: EditorView): Panel {
+		const icon = (d: string) =>
+			`<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+		const button = (label: string, html: string, onclick: () => void) => {
+			const b = document.createElement('button');
+			b.type = 'button';
+			b.title = label;
+			b.setAttribute('aria-label', label);
+			b.innerHTML = html;
+			b.onclick = onclick;
+			return b;
+		};
+
+		const dom = document.createElement('div');
+		dom.className = 'pith-find';
+		const lens = document.createElement('span');
+		lens.className = 'pith-find-lens';
+		lens.innerHTML = icon('M9 3.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM13.2 13.2L17 17');
+		const input = document.createElement('input');
+		input.type = 'text';
+		input.placeholder = 'Find in note';
+		input.setAttribute('aria-label', 'Find in note');
+		input.spellcheck = false;
+		input.autocomplete = 'off';
+		const count = document.createElement('span');
+		count.className = 'pith-find-count';
+		let caseSensitive = false;
+
+		const commit = () =>
+			view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: input.value, caseSensitive })) });
+		const caseBtn = button('Match case', 'Aa', () => {
+			caseSensitive = !caseSensitive;
+			caseBtn.setAttribute('aria-pressed', String(caseSensitive));
+			commit();
+			findNext(view);
+		});
+		caseBtn.className = 'pith-find-case';
+		caseBtn.setAttribute('aria-pressed', 'false');
+		const prev = button('Previous match (Shift+Enter)', icon('M5 12l5-5 5 5'), () => findPrevious(view));
+		const next = button('Next match (Enter)', icon('M5 8l5 5 5-5'), () => findNext(view));
+		const close = button('Close (Esc)', icon('M5.5 5.5l9 9M14.5 5.5l-9 9'), () => {
+			closeSearchPanel(view);
+			view.focus();
+		});
+
+		// The search extension selects the field's text when it jumps to a match; typing must go on after it.
+		const jump = (go: (v: EditorView) => boolean) => {
+			const { selectionStart: from, selectionEnd: to } = input;
+			go(view);
+			if (document.activeElement === input) input.setSelectionRange(from, to);
+		};
+		input.oninput = () => {
+			commit();
+			jump(findNext);
+		};
+		input.onkeydown = (e) => {
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				(e.shiftKey ? findPrevious : findNext)(view);
+			} else if (e.key === 'Escape') {
+				e.preventDefault();
+				closeSearchPanel(view);
+				view.focus();
+			}
+		};
+		dom.append(lens, input, count, prev, next, caseBtn, close);
+
+		const refresh = (state: EditorState) => {
+			const q = getSearchQuery(state);
+			if (!q.search) {
+				count.textContent = '';
+				return;
+			}
+			let total = 0;
+			let current = 0;
+			const sel = state.selection.main;
+			const cursor = q.getCursor(state);
+			for (let r = cursor.next(); !r.done && total < 9999; r = cursor.next()) {
+				total++;
+				if (r.value.from === sel.from && r.value.to === sel.to) current = total;
+			}
+			count.textContent = total ? (current ? `${current} of ${total}` : `${total} found`) : 'No results';
+			count.classList.toggle('none', !total);
+		};
+
+		return {
+			dom,
+			top: true,
+			mount() {
+				const q = getSearchQuery(view.state);
+				if (q.search && !input.value) input.value = q.search;
+				refresh(view.state);
+				input.focus();
+				input.select();
+			},
+			update(u: ViewUpdate) {
+				if (u.docChanged || u.selectionSet || u.transactions.some((tr) => tr.effects.some((e) => e.is(setSearchQuery)))) {
+					refresh(u.state);
+				}
+			}
+		};
+	}
 
 	// Typing # offers the tags already used in other notes.
 	function tagCompletions(ctx: CompletionContext) {
@@ -460,56 +578,56 @@
 		'.cm-placeholder': { color: 'var(--faint)' },
 		'.cm-panels': { background: 'transparent', color: 'var(--text)', border: '0' },
 		'.cm-panels-top': { borderBottom: '0' },
-		'.cm-search': {
+		'.pith-find': {
 			display: 'flex',
-			flexWrap: 'wrap',
 			alignItems: 'center',
-			gap: '6px',
-			margin: '8px 44px 0',
-			padding: '8px 36px 8px 10px',
-			position: 'relative',
+			gap: '2px',
+			maxWidth: '460px',
+			margin: '10px 44px 0',
+			padding: '5px 6px 5px 12px',
 			background: 'var(--raised)',
 			border: '1px solid var(--selected-line)',
-			borderRadius: '10px',
-			fontFamily: 'var(--sans)',
-			fontSize: '12.5px'
+			borderRadius: '12px',
+			boxShadow: 'var(--shadow)',
+			fontFamily: 'var(--sans)'
 		},
-		'.cm-search br': { display: 'none' },
-		'.cm-search label': { display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--muted)' },
-		'.cm-search .cm-textfield': {
-			background: 'var(--field)',
-			color: 'var(--text)',
-			border: '1px solid transparent',
-			borderRadius: '7px',
-			padding: '4px 9px',
-			outline: 'none',
-			fontFamily: 'var(--sans)',
-			fontSize: '13px',
-			margin: '0'
-		},
-		'.cm-search .cm-textfield:focus': { borderColor: 'var(--accent)' },
-		'.cm-search .cm-button': {
-			background: 'var(--hover)',
-			backgroundImage: 'none',
-			color: 'var(--text)',
+		'.pith-find-lens': { display: 'grid', color: 'var(--faint)', marginRight: '6px' },
+		'.pith-find input': {
+			flex: '1',
+			minWidth: '0',
+			background: 'transparent',
 			border: '0',
-			borderRadius: '7px',
-			padding: '4px 10px',
-			cursor: 'pointer',
-			fontFamily: 'var(--sans)',
-			fontSize: '12.5px'
+			outline: 'none',
+			color: 'var(--text)',
+			font: 'inherit',
+			fontSize: '13.5px',
+			padding: '4px 0'
 		},
-		'.cm-search .cm-button:hover': { background: 'var(--press)' },
-		'.cm-search [name=close]': {
-			position: 'absolute',
-			top: '6px',
-			right: '8px',
-			background: 'none',
+		'.pith-find input::placeholder': { color: 'var(--faint)' },
+		'.pith-find-count': {
 			color: 'var(--muted)',
-			fontSize: '18px',
-			cursor: 'pointer',
-			border: '0'
+			fontSize: '12px',
+			fontVariantNumeric: 'tabular-nums',
+			whiteSpace: 'nowrap',
+			padding: '0 8px'
 		},
+		'.pith-find-count.none': { color: 'var(--red)' },
+		'.pith-find button': {
+			display: 'grid',
+			placeItems: 'center',
+			height: '28px',
+			minWidth: '28px',
+			padding: '0 6px',
+			border: '0',
+			borderRadius: '8px',
+			background: 'transparent',
+			color: 'var(--muted)',
+			cursor: 'pointer',
+			font: 'inherit',
+			fontSize: '12px'
+		},
+		'.pith-find button:hover': { background: 'var(--hover)', color: 'var(--text)' },
+		'.pith-find button[aria-pressed=true]': { background: 'var(--accent)', color: 'var(--accent-ink)' },
 		'.cm-searchMatch': { background: 'rgba(242, 193, 78, 0.28)', borderRadius: '3px' },
 		'.cm-searchMatch-selected': { background: 'rgba(242, 193, 78, 0.6)' },
 		'.cm-tooltip': {
@@ -574,7 +692,7 @@
 					toggleTask,
 						openLinks,
 						pasteImages,
-						search({ top: true }),
+						search({ top: true, createPanel: createFindPanel }),
 						autocompletion({ override: [tagCompletions, linkCompletions], icons: false }),
 					theme,
 					EditorView.updateListener.of((u) => {
