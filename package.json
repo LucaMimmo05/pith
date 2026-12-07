@@ -1,6 +1,6 @@
 {
   "name": "pith",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Quick, clean Markdown notes for Ubuntu",
   "type": "module",
   "scripts": {

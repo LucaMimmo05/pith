@@ -28,6 +28,8 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 - Rename or merge a tag across all notes, optional automatic trash emptying, and start at login.
 - Edits made by other programs show up on their own, so syncing the folder just works.
 - Export a note as HTML or PDF, and choose any folder for your notes.
+- Version history: Pith keeps copies of each note in `~/Notes/.history`, and you can preview and restore any of them.
+- A tray icon with quick access to Pith, a new quick note, and Quit.
 - Right-click menus for the editor, notes and tags; light and dark theme, and three interface sizes.
 - Small and fast: a ~6 MB native binary (Tauri), no Electron.
 
@@ -36,7 +38,7 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 Download the `.deb` from the [latest release](https://github.com/LucaMimmo05/pith/releases/latest):
 
 ```bash
-sudo apt install ./pith_0.7.1_amd64.deb
+sudo apt install ./pith_0.8.0_amd64.deb
 ```
 
 Or [build it yourself](#development).
