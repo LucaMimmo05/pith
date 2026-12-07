@@ -524,36 +524,36 @@ ${body}
 
 <svelte:window onkeydown={onKey} onclick={onWindowClick} />
 
-<div class="app" style:grid-template-columns="{sidebarOpen ? '220px' : '0px'} {listOpen ? '312px' : '0px'} minmax(0, 1fr)">
-	<aside class="sidebar" class:closed={!sidebarOpen} aria-label="Navigation">
+<div class="app" style:grid-template-columns="{sidebarOpen ? '220px' : '60px'} {listOpen ? '312px' : '0px'} minmax(0, 1fr)">
+	<aside class="sidebar" class:rail={!sidebarOpen} aria-label="Navigation">
 		<div class="brand"><img src="/icon.svg" alt="" width="24" height="24" /><span class="display">Pith</span>
-			<button class="icon push" title="Hide sidebar" aria-label="Hide sidebar" onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
+			<button class="icon push" title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
 		</div>
 		<nav>
 			<div class="group first">Library</div>
-			<button class="nav" class:on={view === 'all' && !tagFilter} onclick={() => go('all')}>
+			<button class="nav" title="All notes" class:on={view === 'all' && !tagFilter} onclick={() => go('all')}>
 				<Icon name="note" /><span class="grow">All notes</span><span class="count">{notes.length}</span>
 			</button>
-			<button class="nav" class:on={view === 'pinned'} onclick={() => go('pinned')}>
+			<button class="nav" title="Pinned" class:on={view === 'pinned'} onclick={() => go('pinned')}>
 				<Icon name="pin" /><span class="grow">Pinned</span><span class="count">{pinnedCount}</span>
 			</button>
-			<button class="nav" class:on={view === 'trash'} onclick={() => go('trash')}>
+			<button class="nav" title="Trash" class:on={view === 'trash'} onclick={() => go('trash')}>
 				<Icon name="trash" /><span class="grow">Trash</span><span class="count">{trashed.length}</span>
 			</button>
 
 			{#if tags.length}
 				<div class="group">Tags</div>
 				{#each tags as [tag, count] (tag)}
-					<button class="nav" class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
+					<button class="nav" title={`#${tag}`} class:on={tagFilter === tag && view === 'all'} onclick={() => go('all', tagFilter === tag ? null : tag)}>
 						<span class="mk" style:--c={tagColour(tag)}></span><span class="grow ell">{tag}</span><span class="count">{count}</span>
 					</button>
 				{/each}
 			{/if}
 		</nav>
 		<div class="foot">
-			<button class="nav" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>
-			<button class="nav" onclick={openFolderDialog}><Icon name="sliders" /><span class="grow">Change folder</span></button>
-			<button class="nav" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>
+			<button class="nav" title="Open notes folder" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>
+			<button class="nav" title="Change folder" onclick={openFolderDialog}><Icon name="sliders" /><span class="grow">Change folder</span></button>
+			<button class="nav" title="Shortcuts" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>
 		</div>
 	</aside>
 
@@ -577,12 +577,7 @@ ${body}
 			<button class="add" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}><Icon name="plus" size={17} /></button>
 		</div>
 		<header>
-			<div class="hl">
-				{#if !sidebarOpen}
-					<button class="icon" title="Show sidebar" aria-label="Show sidebar" onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
-				{/if}
-				<h2 class="display">{heading}</h2>
-			</div>
+			<h2 class="display">{heading}</h2>
 		</header>
 		<div class="scroll">
 			{#each listed as n (n.uid)}
@@ -612,9 +607,6 @@ ${body}
 
 	<main class="pane">
 		<div class="bar">
-			{#if !sidebarOpen && !listOpen}
-				<button class="icon" title="Show sidebar" aria-label="Show sidebar" onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
-			{/if}
 			<button class="icon" title={listOpen ? 'Hide note list' : 'Show note list'} aria-label="Toggle note list" onclick={() => togglePanel('list')}><Icon name="list" /></button>
 			{#if selected}
 				<button class="file" title="Copy file path" onclick={() => copyText(filePath, 'Path copied')}><Icon name="file" size={14} /><span>{filePath}</span></button>
@@ -817,13 +809,44 @@ ${body}
 		min-height: 0;
 		overflow: hidden;
 	}
-	/* A closed panel must reach zero width: padding and border would otherwise leave a strip behind. */
-	.sidebar.closed,
+	/* The sidebar folds into a narrow rail of icons; the note list hides completely, so it must reach zero width. */
 	.list.closed {
 		visibility: hidden;
-		padding-left: 0;
-		padding-right: 0;
 		border-right-width: 0;
+	}
+	.sidebar.rail {
+		padding: 16px 8px 10px;
+	}
+	.sidebar.rail .brand {
+		flex-direction: column;
+		gap: 8px;
+		padding: 0 0 8px;
+	}
+	.sidebar.rail .brand .display {
+		display: none;
+	}
+	.sidebar.rail .brand .push {
+		margin: 0;
+	}
+	.sidebar.rail .group {
+		height: 1px;
+		margin: 12px 10px;
+		overflow: hidden;
+		font-size: 0;
+		background: var(--line);
+	}
+	.sidebar.rail .group.first {
+		display: none;
+	}
+	.sidebar.rail .nav {
+		justify-content: center;
+		gap: 0;
+		height: 40px;
+		padding: 0;
+	}
+	.sidebar.rail .nav .grow,
+	.sidebar.rail .nav .count {
+		display: none;
 	}
 	.brand {
 		display: flex;
@@ -837,15 +860,6 @@ ${body}
 	.brand .push {
 		margin-left: auto;
 		margin-right: -6px;
-	}
-	.hl {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
-	}
-	.hl .icon {
-		margin-left: -8px;
 	}
 	nav {
 		flex: 1;
