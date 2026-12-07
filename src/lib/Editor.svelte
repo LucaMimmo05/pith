@@ -7,6 +7,7 @@
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 	import { syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language';
 	import { tags as t } from '@lezer/highlight';
+	import { search, searchKeymap, openSearchPanel } from '@codemirror/search';
 	import { autocompletion } from '@codemirror/autocomplete';
 	import type { CompletionContext } from '@codemirror/autocomplete';
 
@@ -29,6 +30,12 @@
 
 	let host: HTMLDivElement;
 	let view: EditorView;
+
+	export function openFind() {
+		if (!view) return;
+		view.focus();
+		openSearchPanel(view);
+	}
 
 	export function focus() {
 		view?.focus();
@@ -289,6 +296,60 @@
 			background: 'var(--selection) !important'
 		},
 		'.cm-placeholder': { color: 'var(--faint)' },
+		'.cm-panels': { background: 'transparent', color: 'var(--text)', border: '0' },
+		'.cm-panels-top': { borderBottom: '0' },
+		'.cm-search': {
+			display: 'flex',
+			flexWrap: 'wrap',
+			alignItems: 'center',
+			gap: '6px',
+			margin: '8px 44px 0',
+			padding: '8px 36px 8px 10px',
+			position: 'relative',
+			background: 'var(--raised)',
+			border: '1px solid var(--selected-line)',
+			borderRadius: '10px',
+			fontFamily: 'var(--sans)',
+			fontSize: '12.5px'
+		},
+		'.cm-search br': { display: 'none' },
+		'.cm-search label': { display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--muted)' },
+		'.cm-search .cm-textfield': {
+			background: 'var(--field)',
+			color: 'var(--text)',
+			border: '1px solid transparent',
+			borderRadius: '7px',
+			padding: '4px 9px',
+			outline: 'none',
+			fontFamily: 'var(--sans)',
+			fontSize: '13px',
+			margin: '0'
+		},
+		'.cm-search .cm-textfield:focus': { borderColor: 'var(--accent)' },
+		'.cm-search .cm-button': {
+			background: 'var(--hover)',
+			backgroundImage: 'none',
+			color: 'var(--text)',
+			border: '0',
+			borderRadius: '7px',
+			padding: '4px 10px',
+			cursor: 'pointer',
+			fontFamily: 'var(--sans)',
+			fontSize: '12.5px'
+		},
+		'.cm-search .cm-button:hover': { background: 'var(--press)' },
+		'.cm-search [name=close]': {
+			position: 'absolute',
+			top: '6px',
+			right: '8px',
+			background: 'none',
+			color: 'var(--muted)',
+			fontSize: '18px',
+			cursor: 'pointer',
+			border: '0'
+		},
+		'.cm-searchMatch': { background: 'rgba(242, 193, 78, 0.28)', borderRadius: '3px' },
+		'.cm-searchMatch-selected': { background: 'rgba(242, 193, 78, 0.6)' },
 		'.cm-tooltip': {
 			background: 'var(--raised)',
 			border: '1px solid var(--selected-line)',
@@ -311,7 +372,7 @@
 				extensions: [
 					history(),
 					drawSelection(),
-					keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+					keymap.of([...searchKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
 					markdown({ base: markdownLanguage }),
 					syntaxHighlighting(highlight),
 					EditorView.lineWrapping,
@@ -320,6 +381,7 @@
 					decorations,
 					hiddenMarks,
 					toggleTask,
+						search({ top: true }),
 						autocompletion({ override: [tagCompletions], icons: false }),
 					theme,
 					EditorView.updateListener.of((u) => {

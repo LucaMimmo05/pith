@@ -314,6 +314,9 @@
 		if (mod && key === 'k') {
 			e.preventDefault();
 			focusSearch();
+		} else if (mod && !e.shiftKey && key === 'f') {
+			e.preventDefault();
+			if (selected) editor?.openFind();
 		} else if (mod && key === 'n') {
 			e.preventDefault();
 			newNote();
@@ -548,7 +551,8 @@
 			</header>
 			<dl class="keys">
 				<dt>New note</dt><dd><kbd>Ctrl</kbd><kbd>N</kbd></dd>
-				<dt>Search</dt><dd><kbd>Ctrl</kbd><kbd>K</kbd></dd>
+				<dt>Search all notes</dt><dd><kbd>Ctrl</kbd><kbd>K</kbd></dd>
+				<dt>Find in this note</dt><dd><kbd>Ctrl</kbd><kbd>F</kbd></dd>
 				<dt>Pin or unpin</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dd>
 				<dt>Hide the window</dt><dd><kbd>Esc</kbd></dd>
 				<dt>Quit Pith</dt><dd><kbd>Ctrl</kbd><kbd>Q</kbd></dd>
