@@ -526,7 +526,9 @@ ${body}
 
 <div class="app" style:grid-template-columns="{sidebarOpen ? '220px' : '0px'} {listOpen ? '312px' : '0px'} minmax(0, 1fr)">
 	<aside class="sidebar" class:closed={!sidebarOpen} aria-label="Navigation">
-		<div class="brand"><img src="/icon.svg" alt="" width="24" height="24" /><span class="display">Pith</span></div>
+		<div class="brand"><img src="/icon.svg" alt="" width="24" height="24" /><span class="display">Pith</span>
+			<button class="icon push" title="Hide sidebar" aria-label="Hide sidebar" onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
+		</div>
 		<nav>
 			<div class="group first">Library</div>
 			<button class="nav" class:on={view === 'all' && !tagFilter} onclick={() => go('all')}>
@@ -575,8 +577,12 @@ ${body}
 			<button class="add" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}><Icon name="plus" size={17} /></button>
 		</div>
 		<header>
-			<h2 class="display">{heading}</h2>
-			<button class="icon" title="Toggle sidebar" aria-label="Toggle sidebar" onclick={() => togglePanel('sidebar')}><Icon name="panel" /></button>
+			<div class="hl">
+				{#if !sidebarOpen}
+					<button class="icon" title="Show sidebar" aria-label="Show sidebar" onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
+				{/if}
+				<h2 class="display">{heading}</h2>
+			</div>
 		</header>
 		<div class="scroll">
 			{#each listed as n (n.uid)}
@@ -606,7 +612,10 @@ ${body}
 
 	<main class="pane">
 		<div class="bar">
-			<button class="icon" title="Toggle note list" aria-label="Toggle note list" onclick={() => togglePanel('list')}><Icon name="panel" /></button>
+			{#if !sidebarOpen && !listOpen}
+				<button class="icon" title="Show sidebar" aria-label="Show sidebar" onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
+			{/if}
+			<button class="icon" title={listOpen ? 'Hide note list' : 'Show note list'} aria-label="Toggle note list" onclick={() => togglePanel('list')}><Icon name="list" /></button>
 			{#if selected}
 				<button class="file" title="Copy file path" onclick={() => copyText(filePath, 'Path copied')}><Icon name="file" size={14} /><span>{filePath}</span></button>
 			{/if}
@@ -808,10 +817,13 @@ ${body}
 		min-height: 0;
 		overflow: hidden;
 	}
+	/* A closed panel must reach zero width: padding and border would otherwise leave a strip behind. */
 	.sidebar.closed,
 	.list.closed {
 		visibility: hidden;
-		border-right-color: transparent;
+		padding-left: 0;
+		padding-right: 0;
+		border-right-width: 0;
 	}
 	.brand {
 		display: flex;
@@ -821,6 +833,19 @@ ${body}
 		font-size: 17px;
 		letter-spacing: -0.01em;
 		white-space: nowrap;
+	}
+	.brand .push {
+		margin-left: auto;
+		margin-right: -6px;
+	}
+	.hl {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+	}
+	.hl .icon {
+		margin-left: -8px;
 	}
 	nav {
 		flex: 1;

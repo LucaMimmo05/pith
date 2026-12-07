@@ -32,7 +32,7 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 Download the `.deb` from the [latest release](https://github.com/LucaMimmo05/pith/releases/latest):
 
 ```bash
-sudo apt install ./pith_0.5.0_amd64.deb
+sudo apt install ./pith_0.6.0_amd64.deb
 ```
 
 Or [build it yourself](#development).
