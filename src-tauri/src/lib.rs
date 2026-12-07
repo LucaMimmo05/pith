@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager, WindowEvent};
 
@@ -20,6 +20,9 @@ struct Note {
 #[derive(Serialize, Deserialize, Default)]
 struct State {
     pinned: Vec<String>,
+    /// When each note in `.trash` was trashed (seconds since the epoch).
+    #[serde(default)]
+    trashed: std::collections::HashMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -317,6 +320,10 @@ fn restore_note(id: String) -> Result<String, String> {
     let from = note_path(&dir.join(".trash"), &id)?;
     let new_id = unique_id(&dir, &id);
     fs::rename(&from, note_path(&dir, &new_id)?).map_err(|e| e.to_string())?;
+    let mut state = load_state(&dir);
+    if state.trashed.remove(&id).is_some() {
+        save_state(&dir, &state)?;
+    }
     Ok(new_id)
 }
 
@@ -324,7 +331,112 @@ fn restore_note(id: String) -> Result<String, String> {
 #[tauri::command]
 fn purge_note(id: String) -> Result<(), String> {
     let dir = notes_dir()?;
-    fs::remove_file(note_path(&dir.join(".trash"), &id)?).map_err(|e| e.to_string())
+    fs::remove_file(note_path(&dir.join(".trash"), &id)?).map_err(|e| e.to_string())?;
+    let mut state = load_state(&dir);
+    if state.trashed.remove(&id).is_some() {
+        save_state(&dir, &state)?;
+    }
+    Ok(())
+}
+
+/// Opens the system folder picker. Returns `None` if it is cancelled.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let start = notes_dir().ok();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        use gtk::prelude::*;
+        let dialog = gtk::FileChooserDialog::with_buttons(
+            Some("Choose notes folder"),
+            None::<&gtk::Window>,
+            gtk::FileChooserAction::SelectFolder,
+            &[("Cancel", gtk::ResponseType::Cancel), ("Select", gtk::ResponseType::Accept)],
+        );
+        if let Some(dir) = start {
+            let _ = dialog.set_current_folder(dir);
+        }
+        let picked = if dialog.run() == gtk::ResponseType::Accept {
+            dialog.filename().map(|p| p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        dialog.close();
+        let _ = tx.send(picked);
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+async fn pick_folder() -> Result<Option<String>, String> {
+    Err("Folder picker is not available here".into())
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Permanently removes notes that have been in `.trash` for more than `days` days.
+/// Notes trashed before this was tracked start counting from now. Returns how many were removed.
+#[tauri::command]
+fn purge_old_trash(days: u64) -> Result<usize, String> {
+    let dir = notes_dir()?;
+    let trash = dir.join(".trash");
+    if !trash.exists() {
+        return Ok(0);
+    }
+    let mut state = load_state(&dir);
+    let t = now();
+    let mut present = Vec::new();
+    let mut removed = 0;
+    for entry in fs::read_dir(&trash).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let at = *state.trashed.entry(id.clone()).or_insert(t);
+        if t.saturating_sub(at) > days * 86_400 && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        } else {
+            present.push(id);
+        }
+    }
+    state.trashed.retain(|k, _| present.contains(k));
+    save_state(&dir, &state)?;
+    Ok(removed)
+}
+
+fn autostart_path() -> Result<PathBuf, String> {
+    Ok(home()?.join(".config").join("autostart").join("pith.desktop"))
+}
+
+#[tauri::command]
+fn get_autostart() -> bool {
+    autostart_path().map(|p| p.exists()).unwrap_or(false)
+}
+
+/// Starts Pith (hidden, ready for the quick-capture shortcut) when you log in.
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    let path = autostart_path()?;
+    if !on {
+        let _ = fs::remove_file(&path);
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Pith\nComment=Quick, clean notes\nExec={} --background\nIcon=pith\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        exe.to_string_lossy()
+    );
+    fs::write(path, entry).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -414,6 +526,9 @@ fn delete_note(id: String) -> Result<(), String> {
 
     let mut state = load_state(&dir);
     state.pinned.retain(|p| *p != id);
+    if let Some(stem) = target.file_stem().and_then(|s| s.to_str()) {
+        state.trashed.insert(stem.to_string(), now());
+    }
     save_state(&dir, &state)
 }
 
@@ -456,21 +571,21 @@ fn hide_window(window: tauri::Window) {
 }
 
 #[tauri::command]
-fn launched_with_new() -> bool {
-    std::env::args().any(|a| a == "--new")
-}
-
-#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-fn show_main(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+fn show_window(app: &tauri::AppHandle, label: &str) {
+    if let Some(w) = app.get_webview_window(label) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+}
+
+fn show_quick(app: &tauri::AppHandle) {
+    show_window(app, "quick");
+    let _ = app.emit_to("quick", "quick-show", ());
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -483,11 +598,21 @@ pub fn run() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            show_main(app);
             if args.iter().any(|a| a == "--new") {
-                let _ = app.emit("new-note", ());
+                show_quick(app);
+            } else if !args.iter().any(|a| a == "--background") {
+                show_window(app, "main");
             }
         }))
+        .setup(|app| {
+            let args: Vec<String> = std::env::args().collect();
+            if args.iter().any(|a| a == "--new") {
+                show_quick(app.handle());
+            } else if !args.iter().any(|a| a == "--background") {
+                show_window(app.handle(), "main");
+            }
+            Ok(())
+        })
         // Closing the window only hides it, so the next shortcut press is instant.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -515,7 +640,10 @@ pub fn run() {
             discard_note,
             open_notes_dir,
             hide_window,
-            launched_with_new,
+            purge_old_trash,
+            pick_folder,
+            get_autostart,
+            set_autostart,
             quit_app
         ])
         .run(tauri::generate_context!())

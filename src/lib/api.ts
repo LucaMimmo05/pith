@@ -102,8 +102,18 @@ const mock = {
 		window.print();
 		return `/home/you/Downloads/${name}.pdf`;
 	},
-	async launched_with_new() {
-		return false;
+	async purge_old_trash({ days }: { days: number }): Promise<number> {
+		void days;
+		return 0;
+	},
+	async pick_folder(): Promise<string | null> {
+		return window.prompt('Folder (browser preview only)', '/home/you/Notes');
+	},
+	async get_autostart(): Promise<boolean> {
+		return localStorage.getItem('pith-mock-autostart') === '1';
+	},
+	async set_autostart({ on }: { on: boolean }) {
+		localStorage.setItem('pith-mock-autostart', on ? '1' : '0');
 	},
 	async open_notes_dir() {},
 	async hide_window() {},
@@ -133,7 +143,10 @@ export const api = {
 	attachment: (path: string) => call<string>('read_attachment', { path }),
 	exportNote: (name: string, ext: string, content: string) => call<string>('export_note', { name, ext, content }),
 	exportPdf: (name: string) => call<string>('export_pdf', { name }),
-	launchedWithNew: () => call<boolean>('launched_with_new'),
+	purgeOldTrash: (days: number) => call<number>('purge_old_trash', { days }),
+	pickFolder: () => call<string | null>('pick_folder'),
+	autostart: () => call<boolean>('get_autostart'),
+	setAutostart: (on: boolean) => call<void>('set_autostart', { on }),
 	openFolder: () => call<void>('open_notes_dir'),
 	hide: () => call<void>('hide_window'),
 	quit: () => call<void>('quit_app'),

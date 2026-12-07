@@ -8,6 +8,7 @@
 	import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 	import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
 	import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+	import { languages } from '@codemirror/language-data';
 	import { syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language';
 	import { tags as t } from '@lezer/highlight';
 	import {
@@ -61,6 +62,15 @@
 
 	export function focus() {
 		view?.focus();
+	}
+
+	/** Highlights the first match of a search term, as opening a search result does. */
+	export function findText(term: string) {
+		if (!view || !term) return;
+		view.dispatch({ selection: { anchor: 0 }, effects: setSearchQuery.of(new SearchQuery({ search: term })) });
+		openSearchPanel(view);
+		findNext(view);
+		view.focus();
 	}
 
 	/** Adds a #tag to the end of the note, on the last line if that line only holds tags. */
@@ -374,6 +384,15 @@
 							}
 							break;
 						}
+						case 'Table': {
+							const first = doc.lineAt(node.from).number;
+							const last = doc.lineAt(node.to).number;
+							for (let n = first; n <= last; n++) {
+								const kind = n === first ? ' cm-table-head' : n === first + 1 ? ' cm-table-sep' : '';
+								out.push(Decoration.line({ class: `cm-table${kind}` }).range(doc.line(n).from));
+							}
+							break;
+						}
 						case 'Image': {
 							const m = imageRe.exec(doc.sliceString(node.from, node.to));
 							if (!m) break;
@@ -520,13 +539,21 @@
 		{ tag: t.link, color: 'var(--accent-text)', textDecoration: 'underline', textUnderlineOffset: '3px' },
 		{ tag: t.url, color: 'var(--muted)' },
 		{ tag: t.quote, color: 'var(--muted)', fontStyle: 'italic' },
-		{ tag: [t.processingInstruction, t.meta, t.contentSeparator], color: 'var(--faint)' }
+		{ tag: [t.processingInstruction, t.meta, t.contentSeparator], color: 'var(--faint)' },
+		// code blocks
+		{ tag: [t.keyword, t.controlKeyword, t.modifier, t.operatorKeyword], color: 'var(--syn-keyword)' },
+		{ tag: [t.string, t.regexp, t.special(t.string)], color: 'var(--syn-string)' },
+		{ tag: [t.number, t.bool, t.null, t.atom], color: 'var(--syn-number)' },
+		{ tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--syn-comment)', fontStyle: 'italic' },
+		{ tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: 'var(--syn-fn)' },
+		{ tag: [t.typeName, t.className, t.tagName, t.namespace], color: 'var(--syn-type)' },
+		{ tag: [t.propertyName, t.attributeName, t.definition(t.variableName)], color: 'var(--syn-prop)' }
 	]);
 
 	const theme = EditorView.theme({
 		'&': { height: '100%', background: 'transparent', color: 'var(--text)' },
 		'&.cm-focused': { outline: 'none' },
-		'.cm-scroller': { fontFamily: 'var(--sans)', fontSize: '14px', lineHeight: '1.85', overflow: 'auto' },
+		'.cm-scroller': { fontFamily: 'var(--sans)', fontSize: 'var(--editor-size, 14px)', lineHeight: '1.85', overflow: 'auto' },
 		'.cm-content': {
 			maxWidth: '880px',
 			padding: '8px 44px 45vh',
@@ -662,6 +689,10 @@
 			fontWeight: '600'
 		},
 		'.cm-tooltip-autocomplete .cm-completionIcon': { display: 'none' },
+		// tables stay readable as plain text: monospace so the columns line up, and a soft band
+		'.cm-table': { fontFamily: 'var(--mono)', fontSize: '0.9em', background: 'var(--code-bg)', padding: '0 10px !important' },
+		'.cm-table-head': { fontWeight: '600', borderRadius: '8px 8px 0 0', paddingTop: '2px !important' },
+		'.cm-table-sep, .cm-table-sep span': { color: 'var(--muted) !important', fontSize: '0.62em', lineHeight: '1.3', letterSpacing: '0.1em' },
 		'.cm-wikilink': {
 			color: 'var(--accent-text)',
 			textDecoration: 'underline dotted',
@@ -681,8 +712,8 @@
 				extensions: [
 					history(),
 					drawSelection(),
-					keymap.of([...searchKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
-					markdown({ base: markdownLanguage }),
+					keymap.of([...searchKeymap.filter((k) => k.key !== 'Mod-d'), ...defaultKeymap, ...historyKeymap, indentWithTab]),
+					markdown({ base: markdownLanguage, codeLanguages: languages }),
 					syntaxHighlighting(highlight),
 					EditorView.lineWrapping,
 					EditorState.readOnly.of(readonly),
