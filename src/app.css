@@ -1,0 +1,75 @@
+:root {
+	--sans: 'Inter', system-ui, -apple-system, 'Segoe UI', 'Ubuntu', sans-serif;
+	--mono: 'JetBrains Mono', 'Ubuntu Mono', ui-monospace, 'SFMono-Regular', monospace;
+
+	--bg: #ffffff;
+	--sidebar: #f6f5f2;
+	--list: #fbfaf8;
+	--text: #1f1f1d;
+	--muted: #77756f;
+	--faint: #b3b0a8;
+	--line: #e8e6e0;
+	--hover: rgba(0, 0, 0, 0.045);
+	--active: #f3d56b;
+	--active-text: #1f1f1d;
+	--accent: #d99a00;
+	--accent-text: #a87500;
+	--selection: rgba(243, 213, 107, 0.45);
+	--code-bg: rgba(0, 0, 0, 0.06);
+	--shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+	color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #1d1d1c;
+		--sidebar: #171716;
+		--list: #1a1a19;
+		--text: #ebe9e4;
+		--muted: #8f8d86;
+		--faint: #5d5b56;
+		--line: #2c2c2a;
+		--hover: rgba(255, 255, 255, 0.06);
+		--active: #8a6a10;
+		--active-text: #fff6dc;
+		--accent: #f0b429;
+		--accent-text: #f0b429;
+		--selection: rgba(240, 180, 41, 0.28);
+		--code-bg: rgba(255, 255, 255, 0.09);
+		--shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+	}
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	height: 100%;
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font-family: var(--sans);
+	font-size: 14px;
+	-webkit-font-smoothing: antialiased;
+	overflow: hidden;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+	background: none;
+	border: 0;
+	cursor: pointer;
+}
+
+::-webkit-scrollbar {
+	width: 10px;
+}
+::-webkit-scrollbar-thumb {
+	background: var(--line);
+	border-radius: 10px;
+	border: 3px solid transparent;
+	background-clip: content-box;
+}

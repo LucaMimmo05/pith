@@ -1,0 +1,58 @@
+export type Note = {
+	uid: number;
+	id: string;
+	content: string;
+	modified: number;
+	pinned: boolean;
+};
+
+export type Meta = { title: string; preview: string; tags: string[] };
+
+const stripMarks = (s: string) =>
+	s
+		.replace(/^\s*(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|>\s+|\d+\.\s+)/, '')
+		.replace(/[*_`~]/g, '')
+		.trim();
+
+export function parse(content: string): Meta {
+	const lines = content.split('\n').filter((l) => l.trim());
+	const title = stripMarks(lines[0] ?? '') || 'Nuova nota';
+	const preview = lines.slice(1).map(stripMarks).filter(Boolean).join(' ').slice(0, 120);
+	const tags = new Set<string>();
+	for (const m of content.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]+)/gu)) tags.add(m[1].toLowerCase());
+	return { title, preview, tags: [...tags] };
+}
+
+const dayMs = 86_400_000;
+
+export function formatDate(secs: number, nowMs = Date.now()): string {
+	const d = new Date(secs * 1000);
+	const startOfToday = new Date(nowMs).setHours(0, 0, 0, 0);
+	const diff = Math.floor((startOfToday - new Date(d).setHours(0, 0, 0, 0)) / dayMs);
+	if (diff <= 0) return d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+	if (diff === 1) return 'Ieri';
+	if (diff < 7) return d.toLocaleDateString('it-IT', { weekday: 'long' });
+	return d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+
+/** Every word of the query must appear; title hits rank first. */
+export function search(notes: Note[], query: string, limit = 30): Note[] {
+	const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+	if (!words.length) return notes.slice(0, limit);
+	const scored: [number, Note][] = [];
+	for (const n of notes) {
+		const title = parse(n.content).title.toLowerCase();
+		const body = n.content.toLowerCase();
+		if (!words.every((w) => body.includes(w) || title.includes(w))) continue;
+		scored.push([words.every((w) => title.includes(w)) ? 0 : 1, n]);
+	}
+	return scored.sort((a, b) => a[0] - b[0] || b[1].modified - a[1].modified).slice(0, limit).map(([, n]) => n);
+}
+
+export function snippet(content: string, query: string): string {
+	const first = query.toLowerCase().split(/\s+/).filter(Boolean)[0];
+	const flat = content.replace(/\s+/g, ' ');
+	const i = first ? flat.toLowerCase().indexOf(first) : -1;
+	if (i < 0) return parse(content).preview;
+	return (i > 30 ? '…' : '') + flat.slice(Math.max(0, i - 30), i + 90);
+}
