@@ -258,12 +258,17 @@
 		editor?.addTag(tag);
 	}
 
-	/** Opens today's note, titled with the date, creating it the first time. */
+	/** Opens today's note, titled like "Tuesday, 8 December 2026", creating it the first time. */
 	async function openDaily() {
 		const d = new Date();
 		const pad = (n: number) => String(n).padStart(2, '0');
+		const day = d.toLocaleDateString('en-US', { weekday: 'long' });
+		const month = d.toLocaleDateString('en-US', { month: 'long' });
+		const title = `${day}, ${d.getDate()} ${month} ${d.getFullYear()}`;
+		const oldTitle = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; // earlier versions
 		if (inTrash || tagFilter || view !== 'all') await go('all');
-		await openByTitle(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+		const has = (t: string) => notes.some((n) => (metas.get(n.uid)?.title ?? n.id).toLowerCase() === t.toLowerCase());
+		await openByTitle(!has(title) && has(oldTitle) ? oldTitle : title);
 	}
 
 	async function openByTitle(title: string) {
