@@ -35,6 +35,17 @@
 	let folderInput = $state('');
 	let folderError = $state('');
 	let folderPath = $state('');
+	let platform = $state('linux');
+	let home = $state('');
+	// Shortens the home folder to `~`, on any OS.
+	function tilde(p: string) {
+		if (!home) return p;
+		const win = platform === 'windows';
+		const norm = (x: string) => (win ? x.replace(/\\/g, '/').toLowerCase() : x);
+		const h = norm(home).replace(/\/+$/, '');
+		const q = norm(p);
+		return q === h || q.startsWith(h + '/') ? '~' + p.slice(h.length) : p;
+	}
 	let showKeys = $state(false);
 	let toast = $state('');
 	let confirmPurge = $state(false);
@@ -297,7 +308,7 @@
 			await tick();
 			await new Promise((r) => setTimeout(r, 400)); // let images decode before printing
 			const path = await api.exportPdf(title);
-			say(`Saved to ${path.replace(/^\/home\/[^/]+/, '~')}`);
+			say(`Saved to ${tilde(path)}`);
 		} catch {
 			say('Could not export');
 		}
@@ -321,7 +332,7 @@ ${body}
 </body></html>`;
 		try {
 			const path = await api.exportNote(title, 'html', html);
-			say(`Saved to ${path.replace(/^\/home\/[^/]+/, '~')}`);
+			say(`Saved to ${tilde(path)}`);
 		} catch {
 			say('Could not export');
 		}
@@ -448,7 +459,7 @@ ${body}
 			await dropIfEmpty(selectedUid);
 			const dir = await api.setNotesDir(folderInput);
 			folderPath = dir;
-			notesDir = dir.replace(/^\/home\/[^/]+/, '~');
+			notesDir = tilde(dir);
 			notes = (await api.list()).map(toNote);
 			trashed = (await api.trash()).map(toNote);
 			view = 'all';
@@ -715,7 +726,7 @@ ${body}
 			{ label: 'Copy as Markdown', run: onNote(() => clip(selected?.content ?? '', 'Markdown copied')) },
 			{ label: 'Copy file path', run: onNote(() => clip(filePath, 'Path copied')) },
 			{ label: 'Export as HTML', run: onNote(exportHtml) },
-			{ label: 'Export as PDF', run: onNote(exportPdf) },
+			...(platform === 'linux' ? [{ label: 'Export as PDF', run: onNote(exportPdf) }] : []),
 			{ label: 'Version history', run: onNote(openHistory) },
 			'sep',
 			{ label: 'Move to trash', danger: true, run: onNote(moveToTrash) }
@@ -770,10 +781,16 @@ ${body}
 			listOpen = saved.listOpen ?? true;
 		} catch {}
 		api
-			.notesDir()
+			.appInfo()
+			.then((i) => {
+				platform = i.platform;
+				home = i.home;
+			})
+			.catch(() => {})
+			.then(() => api.notesDir())
 			.then((p) => {
 				folderPath = p;
-				notesDir = p.replace(/^\/home\/[^/]+/, '~');
+				notesDir = tilde(p);
 			})
 			.catch(() => {});
 		const unlisten: Promise<() => void>[] = [
@@ -927,7 +944,9 @@ ${body}
 				<button role="menuitem" onclick={openHistory}><span>Version history</span><Icon name="restore" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
 				<button role="menuitem" onclick={exportHtml}><span>Export as HTML</span><Icon name="file" size={15} /></button>
-				<button role="menuitem" onclick={exportPdf}><span>Export as PDF</span><Icon name="file" size={15} /></button>
+				{#if platform === 'linux'}
+					<button role="menuitem" onclick={exportPdf}><span>Export as PDF</span><Icon name="file" size={15} /></button>
+				{/if}
 				<button role="menuitem" onclick={() => copyText(filePath, 'Path copied')}><span>Copy file path</span><Icon name="copy" size={15} /></button>
 				<div class="sep"></div>
 				<button role="menuitem" class="danger" onclick={moveToTrash}><span>Move to trash</span><Icon name="trash" size={15} /></button>

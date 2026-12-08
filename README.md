@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>Quick, clean notes for Ubuntu.</b><br>Hit a shortcut, write, close. Your notes are plain Markdown files.</p>
+<p align="center"><b>Quick, clean notes for Ubuntu and Windows.</b><br>Hit a shortcut, write, close. Your notes are plain Markdown files.</p>
 
 <p align="center"><img src="assets/screenshot.png" alt="Pith: sidebar with tags, note list, and an editor showing a link, a checklist, an image and the tag suggestions" width="860"></p>
 
@@ -27,7 +27,7 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 - Tables and syntax-coloured code blocks, bullet lists that continue as you type.
 - Rename or merge a tag across all notes, optional automatic trash emptying, and start at login.
 - Edits made by other programs show up on their own, so syncing the folder just works.
-- Export a note as HTML or PDF, and choose any folder for your notes.
+- Export a note as HTML or PDF (PDF on Linux only for now), and choose any folder for your notes.
 - Version history: Pith keeps copies of each note in `~/Notes/.history`, and you can preview and restore any of them.
 - A tray icon with quick access to Pith, a new quick note, and Quit.
 - Right-click menus for the editor, notes and tags; light and dark theme, and three interface sizes.
@@ -43,6 +43,16 @@ sudo apt install ./pith_0.8.0_amd64.deb
 
 Or [build it yourself](#development).
 
+### Windows (pre-release)
+
+Download the `-setup.exe` installer from the [releases page](https://github.com/LucaMimmo05/pith/releases) (or the `windows` workflow artifact). It is a pre-release with some limits:
+
+- The installer is **not signed**, so Windows SmartScreen shows a warning: click **More info > Run anyway**.
+- **No PDF export** yet (HTML and Markdown export work).
+- **No global shortcut** yet: use the tray icon's **Quick note** (or `pith.exe --new`) to start a note from anywhere.
+- If you sync the notes folder (Syncthing, OneDrive, Dropbox), the sync tool can briefly lock a file while Pith saves it.
+- Notes live in `C:\Users\<you>\Notes` by default, and the settings in `%APPDATA%\pith`.
+
 ## Keyboard shortcuts
 
 | Keys | Action |
@@ -55,6 +65,8 @@ Or [build it yourself](#development).
 | `Ctrl+Q` | Quit Pith |
 
 ## Quick note from any app
+
+On Windows there is no global shortcut yet (a known limit): use the tray icon's **Quick note**.
 
 On Wayland, apps cannot register global shortcuts. Instead, bind a GNOME shortcut to `pith --new`. Pith keeps running in the background (closing the window only hides it), so the window appears instantly with an empty note.
 
@@ -69,13 +81,14 @@ gsettings set $K binding '<Control><Alt>n'
 
 ## Development
 
-You need Rust, Node with pnpm, and the [Tauri prerequisites for Linux](https://tauri.app/start/prerequisites/#linux).
+You need Rust, Node with pnpm, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
 
 ```bash
 pnpm install
 pnpm tauri dev                 # app with hot reload
 pnpm tauri build --no-bundle   # binary in src-tauri/target/release/pith
-pnpm tauri build --bundles deb # .deb package
+pnpm tauri build --bundles deb # .deb package (Linux)
+pnpm tauri build --bundles nsis # installer (Windows)
 ```
 
 `pnpm dev` runs only the interface in a browser, with notes stored in `localStorage`. Set `PITH_DIR=/some/path` to use a different folder instead of `~/Notes`.

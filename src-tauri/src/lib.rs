@@ -34,12 +34,73 @@ struct Config {
     notes_dir: Option<String>,
 }
 
+/// The user's home folder, from the OS (`HOME` on Linux, the profile folder on Windows).
 fn home() -> Result<PathBuf, String> {
-    std::env::var("HOME").map(PathBuf::from).map_err(|e| e.to_string())
+    dirs::home_dir().ok_or_else(|| "could not find your home folder".to_string())
+}
+
+/// Where Pith keeps its settings: `~/.config/pith` on Linux, `%APPDATA%\pith` on Windows.
+fn config_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let base = dirs::config_dir().ok_or_else(|| "could not find the config folder".to_string())?;
+    #[cfg(not(windows))]
+    let base = home()?.join(".config");
+    Ok(base.join("pith"))
 }
 
 fn config_path() -> Result<PathBuf, String> {
-    Ok(home()?.join(".config").join("pith").join("config.json"))
+    Ok(config_dir()?.join("config.json"))
+}
+
+/// The Downloads folder (`~/Downloads` on Linux, the Known Folder on Windows).
+fn downloads_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        dirs::download_dir().ok_or_else(|| "could not find the Downloads folder".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(home()?.join("Downloads"))
+    }
+}
+
+/// Expands a leading `~` (`~`, `~/x` or `~\x`) against `home`.
+fn expand_tilde(path: &str, home: &Path) -> PathBuf {
+    if path == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        home.join(rest)
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// Names Windows will not accept for a file, whatever the extension.
+const RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+    "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Turns text into something safe as a file name on Linux and Windows: no separators, reserved
+/// characters or control characters, at most 60 characters, no leading or trailing dots or
+/// spaces, and no reserved Windows device name. May return an empty string.
+fn sanitize_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
+        .take(60)
+        .collect();
+    let mut name = cleaned
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_start()
+        .to_string();
+    let device = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    if RESERVED.contains(&device.as_str()) {
+        name.push('_');
+    }
+    name
 }
 
 fn load_config() -> Config {
@@ -71,16 +132,9 @@ fn get_notes_dir() -> Result<String, String> {
 /// Switches to another notes folder (created if needed) and remembers it.
 #[tauri::command]
 fn set_notes_dir(path: String) -> Result<String, String> {
-    let path = path.trim();
-    let dir = if path == "~" {
-        home()?
-    } else if let Some(rest) = path.strip_prefix("~/") {
-        home()?.join(rest)
-    } else {
-        PathBuf::from(path)
-    };
+    let dir = expand_tilde(path.trim(), &home()?);
     if !dir.is_absolute() {
-        return Err("Use a full path, like /home/you/Notes".into());
+        return Err("Use a full folder path, or start with ~".into());
     }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let cfg = config_path()?;
@@ -140,14 +194,10 @@ fn read_attachment(path: String) -> Result<String, String> {
 
 /// A free file name in the Downloads folder, like `Title.html` or `Title 2.html`.
 fn download_path(name: &str, ext: &str) -> Result<PathBuf, String> {
-    let dir = home()?.join("Downloads");
+    let dir = downloads_dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stem: String = name
-        .chars()
-        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
-        .take(60)
-        .collect();
-    let stem = if stem.trim().is_empty() { "note".to_string() } else { stem.trim().to_string() };
+    let stem = sanitize_name(name);
+    let stem = if stem.is_empty() { "note".to_string() } else { stem };
     let mut file = dir.join(format!("{stem}.{ext}"));
     let mut n = 2;
     while file.exists() {
@@ -221,7 +271,23 @@ async fn export_pdf(window: tauri::WebviewWindow, name: String) -> Result<String
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
 async fn export_pdf(_name: String) -> Result<String, String> {
-    Err("PDF export is only available on Linux".into())
+    Err("PDF export is not available on this platform yet. Export as HTML and print it from a browser.".into())
+}
+
+/// Which OS this is (`linux`, `windows`, ...) and the home folder, so the interface can
+/// shorten paths to `~` and hide what a platform cannot do.
+#[derive(Serialize)]
+struct AppInfo {
+    platform: &'static str,
+    home: String,
+}
+
+#[tauri::command]
+fn app_info() -> AppInfo {
+    AppInfo {
+        platform: std::env::consts::OS,
+        home: home().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+    }
 }
 
 fn note_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
@@ -361,12 +427,7 @@ fn title_from(content: &str) -> String {
         .trim_start_matches("- [x]")
         .trim_start_matches("- ")
         .trim();
-    let cleaned: String = line
-        .chars()
-        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
-        .take(60)
-        .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    let cleaned = sanitize_name(line);
     if cleaned.is_empty() {
         DEFAULT_TITLE.to_string()
     } else {
@@ -465,7 +526,21 @@ async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
     rx.recv().map_err(|e| e.to_string())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file().set_title("Choose notes folder");
+    if let Ok(dir) = notes_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    Ok(dialog
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 #[tauri::command]
 async fn pick_folder() -> Result<Option<String>, String> {
     Err("Folder picker is not available here".into())
@@ -515,32 +590,64 @@ fn purge_old_trash(days: u64) -> Result<usize, String> {
     Ok(removed)
 }
 
+#[cfg(not(windows))]
 fn autostart_path() -> Result<PathBuf, String> {
     Ok(home()?.join(".config").join("autostart").join("pith.desktop"))
 }
 
+#[cfg(windows)]
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
 #[tauri::command]
 fn get_autostart() -> bool {
-    autostart_path().map(|p| p.exists()).unwrap_or(false)
+    #[cfg(windows)]
+    {
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+            .and_then(|k| k.get_value::<String, _>("Pith"))
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        autostart_path().map(|p| p.exists()).unwrap_or(false)
+    }
 }
 
 /// Starts Pith (hidden, ready for the quick-capture shortcut) when you log in.
 #[tauri::command]
 fn set_autostart(on: bool) -> Result<(), String> {
-    let path = autostart_path()?;
-    if !on {
-        let _ = fs::remove_file(&path);
-        return Ok(());
+    #[cfg(windows)]
+    {
+        use winreg::{enums::*, RegKey};
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)
+            .map_err(|e| e.to_string())?;
+        if !on {
+            // Already absent is fine.
+            let _ = key.delete_value("Pith");
+            return Ok(());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        key.set_value("Pith", &format!("\"{}\" --background", exe.to_string_lossy()))
+            .map_err(|e| e.to_string())
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    {
+        let path = autostart_path()?;
+        if !on {
+            let _ = fs::remove_file(&path);
+            return Ok(());
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Pith\nComment=Quick, clean notes\nExec={} --background\nIcon=pith\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.to_string_lossy()
+        );
+        fs::write(path, entry).map_err(|e| e.to_string())
     }
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=Pith\nComment=Quick, clean notes\nExec={} --background\nIcon=pith\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        exe.to_string_lossy()
-    );
-    fs::write(path, entry).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -669,7 +776,11 @@ fn discard_note(id: String) -> Result<(), String> {
 #[tauri::command]
 fn open_notes_dir() -> Result<(), String> {
     let dir = notes_dir()?;
-    std::process::Command::new("xdg-open")
+    #[cfg(windows)]
+    let opener = "explorer";
+    #[cfg(not(windows))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
         .arg(dir)
         .spawn()
         .map(|_| ())
@@ -707,7 +818,10 @@ pub fn run() {
         gtk::glib::set_prgname(Some("io.github.lucamimmo05.pith"));
         gtk::glib::set_application_name("Pith");
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|a| a == "--new") {
                 show_quick(app);
@@ -763,6 +877,7 @@ pub fn run() {
             read_attachment,
             export_note,
             export_pdf,
+            app_info,
             list_notes,
             list_trash,
             restore_note,
@@ -807,5 +922,44 @@ mod tests {
         assert!(version_times(&dir, "A").is_empty());
         assert!(!version_times(&dir, "B").is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_are_safe_on_every_os() {
+        assert_eq!(sanitize_name("a/b\\c:d*e?f\"g<h>i|j"), "abcdefghij");
+        assert_eq!(sanitize_name("  .hidden "), "hidden");
+        assert_eq!(sanitize_name("Report..."), "Report");
+        assert_eq!(sanitize_name("Title. . "), "Title");
+        assert_eq!(sanitize_name("tab\there\n"), "tabhere");
+        assert_eq!(sanitize_name("???"), "");
+        assert_eq!(sanitize_name(&"x".repeat(200)).chars().count(), 60);
+        // Names Windows reserves, in any case, with or without an extension.
+        for bad in ["CON", "con", "Nul", "aux", "PRN", "COM1", "com9", "LPT1", "lpt9", "con.txt", "NUL.tar.gz"] {
+            assert!(sanitize_name(bad).ends_with('_'), "{bad} should be changed");
+        }
+        for ok in ["CONSOLE", "COM10", "COM0", "LPT", "console.log", "Notes", "my con"] {
+            assert_eq!(sanitize_name(ok), ok, "{ok} should be kept");
+        }
+    }
+
+    #[test]
+    fn titles_become_file_names() {
+        assert_eq!(title_from("# Hello: world"), "Hello world");
+        assert_eq!(title_from("\n\n- [ ] Buy milk?\nmore"), "Buy milk");
+        assert_eq!(title_from("# CON"), "CON_");
+        assert_eq!(title_from("# ..."), DEFAULT_TITLE);
+        assert_eq!(title_from(""), DEFAULT_TITLE);
+        assert_eq!(title_from("Ends with dots..."), "Ends with dots");
+    }
+
+    #[test]
+    fn tilde_expands_with_either_separator() {
+        let home = Path::new("/h/me");
+        assert_eq!(expand_tilde("~", home), PathBuf::from("/h/me"));
+        assert_eq!(expand_tilde("~/Notes", home), PathBuf::from("/h/me/Notes"));
+        assert_eq!(expand_tilde("~\\Notes", home), home.join("Notes"));
+        assert_eq!(expand_tilde("/abs/Notes", home), PathBuf::from("/abs/Notes"));
+        assert_eq!(expand_tilde("~other/x", home), PathBuf::from("~other/x"));
+        assert_eq!(expand_tilde(r"C:\Users\you\Notes", home), PathBuf::from(r"C:\Users\you\Notes"));
     }
 }
