@@ -1760,6 +1760,9 @@ ${body}
 		color: var(--muted);
 		padding-right: 6px;
 	}
+	.badge + .text {
+		margin-left: 2px;
+	}
 	.text {
 		display: flex;
 		align-items: center;
@@ -1776,11 +1779,29 @@ ${body}
 		background: var(--press);
 		transform: scale(0.97);
 	}
+	.text {
+		white-space: nowrap;
+		font-weight: 500;
+		transition: background 0.12s, border-color 0.12s, color 0.12s;
+	}
+	.text:not(.danger) {
+		background: var(--raised);
+		border: 1px solid var(--selected-line);
+	}
+	.text:not(.danger):hover {
+		background: var(--press);
+	}
 	.text.danger {
 		color: var(--red);
+		border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+	}
+	.text.danger:hover {
+		background: color-mix(in srgb, var(--red) 14%, transparent);
+		border-color: var(--red);
 	}
 	.text.danger.armed {
 		background: var(--red);
+		border-color: var(--red);
 		color: #fff;
 	}
 	.status {
