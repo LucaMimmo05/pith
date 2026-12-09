@@ -20,7 +20,9 @@ const stripMarks = (s: string) =>
 export function parse(content: string): Meta {
 	const lines = content.split('\n').filter((l) => l.trim());
 	const title = stripMarks(lines[0] ?? '') || 'New note';
-	const preview = lines.slice(1).map(stripMarks).filter(Boolean).join(' ').slice(0, 120);
+	// the tags are already shown under the preview, so they are left out of the text
+	const noTags = (s: string) => s.replace(/(^|\s)#[\p{L}\p{N}_-]+/gu, '$1').replace(/\s{2,}/g, ' ').trim();
+	const preview = lines.slice(1).map(stripMarks).map(noTags).filter(Boolean).join(' ').slice(0, 120);
 	const tags = new Set<string>();
 	for (const m of content.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]+)/gu)) tags.add(m[1].toLowerCase());
 	return { title, preview, tags: [...tags] };
