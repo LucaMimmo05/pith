@@ -279,6 +279,7 @@ async fn export_pdf(_name: String) -> Result<String, String> {
 #[derive(Serialize)]
 struct AppInfo {
     platform: &'static str,
+    version: &'static str,
     home: String,
 }
 
@@ -286,6 +287,7 @@ struct AppInfo {
 fn app_info() -> AppInfo {
     AppInfo {
         platform: std::env::consts::OS,
+        version: env!("CARGO_PKG_VERSION"),
         home: home().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
     }
 }
@@ -787,6 +789,21 @@ fn open_notes_dir() -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Opens the releases page in the browser. The address is fixed on purpose: the interface
+/// cannot make this command open anything else.
+#[tauri::command]
+fn open_releases() -> Result<(), String> {
+    #[cfg(windows)]
+    let opener = "explorer";
+    #[cfg(not(windows))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg("https://github.com/LucaMimmo05/pith/releases/latest")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn hide_window(window: tauri::Window) {
     let _ = window.hide();
@@ -878,6 +895,7 @@ pub fn run() {
             export_note,
             export_pdf,
             app_info,
+            open_releases,
             list_notes,
             list_trash,
             restore_note,

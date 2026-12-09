@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 export type Version = { time: number; preview: string; words: number };
-export type AppInfo = { platform: string; home: string };
+export type AppInfo = { platform: string; version: string; home: string };
 export type RawNote = { id: string; content: string; modified: number; pinned: boolean };
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -138,9 +138,10 @@ const mock = {
 		localStorage.setItem('pith-mock-autostart', on ? '1' : '0');
 	},
 	async app_info(): Promise<AppInfo> {
-		return { platform: 'linux', home: '/home/you' };
+		return { platform: 'linux', version: '0.9.0', home: '/home/you' };
 	},
 	async open_notes_dir() {},
+	async open_releases() {},
 	async hide_window() {},
 	async quit_app() {}
 };
@@ -178,6 +179,7 @@ export const api = {
 	setAutostart: (on: boolean) => call<void>('set_autostart', { on }),
 	appInfo: () => call<AppInfo>('app_info'),
 	openFolder: () => call<void>('open_notes_dir'),
+	openReleases: () => call<void>('open_releases'),
 	hide: () => call<void>('hide_window'),
 	quit: () => call<void>('quit_app'),
 	on: async (event: string, handler: () => void): Promise<() => void> =>

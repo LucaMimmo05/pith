@@ -6,7 +6,7 @@
 	import { marked } from 'marked';
 	import Omni from '$lib/Omni.svelte';
 	import { parse, tagColour, type Note } from '$lib/notes';
-	import { loadSettings, saveSettings, type Settings } from '$lib/settings';
+	import { loadSettings, saveSettings, newerVersion, dismissUpdate, type Settings } from '$lib/settings';
 
 	type View = 'all' | 'pinned' | 'trash';
 
@@ -32,6 +32,7 @@
 	let renameInput = $state('');
 	let settings = $state<Settings>(loadSettings());
 	let autostart = $state(false);
+	let newVersion = $state('');
 	let folderInput = $state('');
 	let folderError = $state('');
 	let folderPath = $state('');
@@ -790,6 +791,7 @@ ${body}
 			.then((i) => {
 				platform = i.platform;
 				home = i.home;
+				newerVersion(i.version, settings.checkUpdates).then((v) => (newVersion = v));
 			})
 			.catch(() => {})
 			.then(() => api.notesDir())
@@ -856,6 +858,14 @@ ${body}
 			{/if}
 		</nav>
 		<div class="foot">
+			{#if newVersion}
+				<div class="update">
+					<button class="nav" title="Open the download page" onclick={() => api.openReleases()}>
+						<span class="mk" style:--c="var(--accent)"></span><span class="grow ell">Pith {newVersion} is out</span>
+					</button>
+					<button class="x" aria-label="Dismiss" title="Dismiss" onclick={() => { dismissUpdate(newVersion); newVersion = ''; }}><Icon name="close" size={13} /></button>
+				</div>
+			{/if}
 			<button class="nav" title="Open notes folder" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>
 			<button class="nav" title="Settings" onclick={openSettings}><Icon name="sliders" /><span class="grow">Settings</span></button>
 			<button class="nav" title="Shortcuts" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>
@@ -1072,6 +1082,10 @@ ${body}
 							<button role="radio" aria-checked={settings.trashDays === v} class:on={settings.trashDays === v} onclick={() => change({ trashDays: v as number })}>{label}</button>
 						{/each}
 					</div>
+				</div>
+				<div class="pref">
+					<div class="what"><strong>Check for updates</strong><span>Looks on GitHub once a day and tells you here</span></div>
+					<button class="switch" role="switch" aria-checked={settings.checkUpdates} aria-label="Check for updates" class:on={settings.checkUpdates} onclick={() => change({ checkUpdates: !settings.checkUpdates })}><span></span></button>
 				</div>
 				<div class="folder">
 					<div class="what"><strong>Notes folder</strong><span>Plain Markdown files. Notes in the old folder stay where they are.</span></div>
@@ -1342,6 +1356,32 @@ ${body}
 	.nav.on .count {
 		color: var(--accent-ink);
 		opacity: 0.7;
+	}
+	.update {
+		position: relative;
+		display: flex;
+		align-items: center;
+	}
+	.update .nav {
+		padding-right: 30px;
+		color: var(--accent-text);
+	}
+	.update .x {
+		position: absolute;
+		right: 6px;
+		display: grid;
+		place-items: center;
+		width: 22px;
+		height: 22px;
+		border-radius: 6px;
+		color: var(--muted);
+	}
+	.update .x:hover {
+		background: var(--hover);
+		color: var(--text);
+	}
+	.sidebar.rail .update {
+		display: none;
 	}
 	.foot {
 		border-top: 1px solid var(--line);
