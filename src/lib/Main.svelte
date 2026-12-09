@@ -5,7 +5,7 @@
 	import Icon from '$lib/Icon.svelte';
 	import { marked } from 'marked';
 	import Omni from '$lib/Omni.svelte';
-	import { parse, tagColour, type Note } from '$lib/notes';
+	import { parse, tagColour, folderOf, nameOf, inFolder, type Note } from '$lib/notes';
 	import { loadSettings, saveSettings, newerVersion, dismissUpdate, type Settings } from '$lib/settings';
 
 	type View = 'all' | 'pinned' | 'trash';
@@ -26,6 +26,18 @@
 	let showOmni = $state(false);
 	let showRename = $state(false);
 	let showHistory = $state(false);
+	// folders: real sub-folders of the notes folder
+	let folders = $state<string[]>([]);
+	let folderFilter = $state<string | null>(null);
+	let openFolders = $state<string[]>([]);
+	let dropOn = $state<string | null>(null); // folder ('' for the top) a note is being dragged over
+	let dragUid: number | null = null;
+	let dirDlg = $state<{ mode: 'new' | 'rename'; path: string } | null>(null);
+	let dirName = $state('');
+	let dirErr = $state('');
+	let showMove = $state(false);
+	let moveQuery = $state('');
+	let moveIndex = $state(0);
 	let versions = $state<Version[]>([]);
 	let pickedTime = $state<number | null>(null);
 	let pickedText = $state('');
@@ -83,10 +95,36 @@
 	});
 	const pinnedCount = $derived(notes.filter((n) => n.pinned).length);
 
+	// the sidebar tree: a folder shows only when every folder above it is open
+	const folderRows = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const n of notes) {
+			const parts = folderOf(n.id).split('/').filter(Boolean);
+			for (let i = 1; i <= parts.length; i++) {
+				const f = parts.slice(0, i).join('/');
+				counts.set(f, (counts.get(f) ?? 0) + 1);
+			}
+		}
+		return folders
+			.filter((f) => {
+				const up = folderOf(f);
+				return !up || up.split('/').every((_, i, a) => openFolders.includes(a.slice(0, i + 1).join('/')));
+			})
+			.map((f) => ({
+				path: f,
+				name: nameOf(f),
+				depth: f.split('/').length - 1,
+				kids: folders.some((x) => folderOf(x) === f),
+				count: counts.get(f) ?? 0
+			}));
+	});
+	const crumb = $derived(folderFilter && folderFilter.includes('/') ? folderFilter.split('/').join(' › ') : '');
+
 	const base = $derived(
 		source
 			.filter((n) => view !== 'pinned' || n.pinned)
 			.filter((n) => !tagFilter || metas.get(n.uid)?.tags.includes(tagFilter))
+			.filter((n) => folderFilter === null || inFolder(folderOf(n.id), folderFilter))
 	);
 
 	function dayLabel(secs: number): string {
@@ -121,7 +159,7 @@
 	// Notes that link to this one with [[its title]].
 	const backlinks = $derived.by(() => {
 		if (!selected || inTrash) return [];
-		const keys = new Set([(selectedMeta?.title ?? '').toLowerCase(), selected.id.toLowerCase()]);
+		const keys = new Set([(selectedMeta?.title ?? '').toLowerCase(), selected.id.toLowerCase(), nameOf(selected.id).toLowerCase()]);
 		return notes.filter((n) => {
 			if (n.uid === selected.uid) return false;
 			for (const m of n.content.matchAll(/\[\[([^\]\n]+)\]\]/g)) if (keys.has(m[1].trim().toLowerCase())) return true;
@@ -130,7 +168,7 @@
 	});
 
 	const heading = $derived(
-		tagFilter ? `#${tagFilter}` : view === 'pinned' ? 'Pinned' : view === 'trash' ? 'Trash' : 'All notes'
+		tagFilter ? `#${tagFilter}` : folderFilter ? nameOf(folderFilter) : view === 'pinned' ? 'Pinned' : view === 'trash' ? 'Trash' : 'All notes'
 	);
 	const words = $derived(selected ? (selected.content.match(/\S+/g)?.length ?? 0) : 0);
 
@@ -228,11 +266,12 @@
 	async function refresh() {
 		if (!loaded || Date.now() < quietUntil || inflight > 0 || saveTimer !== undefined || dirtyUid !== null) return;
 		try {
-			const [fresh, gone] = await Promise.all([api.list(), api.trash()]);
+			const [fresh, gone, fol] = await Promise.all([api.list(), api.trash(), api.folders().catch(() => folders)]);
 			if (Date.now() < quietUntil || inflight > 0 || saveTimer !== undefined || dirtyUid !== null) return;
 			const before = selected?.content;
 			notes = merge(notes, fresh);
 			trashed = merge(trashed, gone);
+			if (fol.join('\n') !== folders.join('\n')) folders = fol;
 			if (selectedUid !== null && !source.some((n) => n.uid === selectedUid)) selectedUid = listed[0]?.uid ?? null;
 			else if (selected && !inTrash && selected.content !== before) editor?.setValue(selected.content);
 		} catch {
@@ -267,14 +306,14 @@
 		const month = d.toLocaleDateString('en-US', { month: 'long' });
 		const title = `${day}, ${d.getDate()} ${month} ${d.getFullYear()}`;
 		const oldTitle = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; // earlier versions
-		if (inTrash || tagFilter || view !== 'all') await go('all');
+		if (inTrash || tagFilter || folderFilter !== null || view !== 'all') await go('all');
 		const has = (t: string) => notes.some((n) => (metas.get(n.uid)?.title ?? n.id).toLowerCase() === t.toLowerCase());
 		await openByTitle(!has(title) && has(oldTitle) ? oldTitle : title);
 	}
 
 	async function openByTitle(title: string) {
 		const key = title.toLowerCase();
-		const hit = notes.find((n) => (metas.get(n.uid)?.title ?? n.id).toLowerCase() === key || n.id.toLowerCase() === key);
+		const hit = notes.find((n) => (metas.get(n.uid)?.title ?? n.id).toLowerCase() === key || n.id.toLowerCase() === key || nameOf(n.id).toLowerCase() === key);
 		if (hit) return select(hit.uid);
 		// A link to a note that doesn't exist yet creates it.
 		await flush();
@@ -468,14 +507,187 @@ ${body}
 			notesDir = tilde(dir);
 			notes = (await api.list()).map(toNote);
 			trashed = (await api.trash()).map(toNote);
+			folders = await api.folders().catch(() => []);
 			view = 'all';
 			tagFilter = null;
+			folderFilter = null;
 			selectedUid = listed[0]?.uid ?? null;
 			showSettings = false;
 			say('Notes folder changed');
 		} catch (e) {
 			folderError = String(e);
 		}
+	}
+
+	// ---- folders ----
+	const saveOpen = () => localStorage.setItem('pith-folders-open', JSON.stringify(openFolders));
+
+	function toggleFolder(path: string) {
+		openFolders = openFolders.includes(path) ? openFolders.filter((f) => f !== path) : [...openFolders, path];
+		saveOpen();
+	}
+
+	/** Opens every folder above `path` so its row is visible. */
+	function revealFolder(path: string) {
+		const parts = path.split('/');
+		const up = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
+		openFolders = [...new Set([...openFolders, ...up])];
+		saveOpen();
+	}
+
+	/** Folder names: no slashes inside a part, no leading dots, nothing a file system refuses. */
+	function cleanFolder(raw: string): string {
+		return raw
+			.split('/')
+			.map((p) => p.replace(/[\\:*?"<>|\u0000-\u001f]/g, '').trim().replace(/^\.+/, '').trim().slice(0, 60))
+			.filter(Boolean)
+			.join('/');
+	}
+
+	async function loadFolders() {
+		folders = await api.folders().catch(() => folders);
+	}
+
+	function openDirDialog(mode: 'new' | 'rename', path: string) {
+		dirDlg = { mode, path };
+		dirName = mode === 'rename' ? nameOf(path) : '';
+		dirErr = '';
+	}
+
+	async function submitDir() {
+		if (!dirDlg) return;
+		const name = cleanFolder(dirName.replace(/\//g, ' '));
+		if (!name) {
+			dirErr = 'Enter a folder name.';
+			return;
+		}
+		try {
+			await flush();
+			quiet();
+			if (dirDlg.mode === 'new') {
+				const path = dirDlg.path ? `${dirDlg.path}/${name}` : name;
+				await api.createFolder(path);
+				revealFolder(path);
+				if (dirDlg.path && !openFolders.includes(dirDlg.path)) toggleFolder(dirDlg.path);
+				dirDlg = null;
+				await loadFolders();
+				await go('all', null, path);
+			} else {
+				const from = dirDlg.path;
+				const to = folderOf(from) ? `${folderOf(from)}/${name}` : name;
+				if (to !== from) {
+					const keepId = selected?.id;
+					await api.renameFolder(from, to);
+					const re = (x: string) => (inFolder(x, from) ? to + x.slice(from.length) : x);
+					openFolders = openFolders.map(re);
+					saveOpen();
+					if (folderFilter !== null) folderFilter = re(folderFilter);
+					notes = (await api.list()).map(toNote);
+					await loadFolders();
+					if (keepId) selectedUid = notes.find((n) => n.id === re(keepId))?.uid ?? listed[0]?.uid ?? null;
+				}
+				dirDlg = null;
+			}
+		} catch (e) {
+			dirErr = String(e);
+		}
+	}
+
+	async function deleteDir(path: string) {
+		try {
+			await api.deleteFolder(path);
+			openFolders = openFolders.filter((f) => !inFolder(f, path));
+			saveOpen();
+			await loadFolders();
+			if (folderFilter !== null && inFolder(folderFilter, path)) await go('all');
+			say('Folder removed');
+		} catch (e) {
+			say(String(e));
+		}
+	}
+
+	async function moveTo(uid: number, folder: string) {
+		const n = notes.find((x) => x.uid === uid);
+		if (!n || folderOf(n.id) === folder) return;
+		quiet();
+		await flush();
+		try {
+			n.id = await api.moveNote(n.id, folder);
+			if (folder) revealFolder(folder + '/x');
+			await loadFolders();
+			await tick();
+			if (selectedUid !== null && !listed.some((x) => x.uid === selectedUid)) selectedUid = listed[0]?.uid ?? null;
+			say(folder ? `Moved to ${folder.split('/').join(' › ')}` : 'Moved to the top');
+		} catch (e) {
+			say(String(e));
+		}
+	}
+
+	function openMove() {
+		if (!selected || inTrash) return;
+		menu = null;
+		moveQuery = '';
+		moveIndex = 0;
+		showMove = true;
+	}
+
+	/** Rows of the "Move to" list: the top, the folders that match, and "New folder" for a name that is not there yet. */
+	const moveRows = $derived.by(() => {
+		const q = moveQuery.trim().toLowerCase();
+		const here = selected ? folderOf(selected.id) : '';
+		const rows: { path: string; label: string; create?: boolean }[] = [];
+		if (!q || 'notes top level'.includes(q)) rows.push({ path: '', label: 'Notes (top level)' });
+		for (const f of folders) if (!q || f.toLowerCase().includes(q)) rows.push({ path: f, label: f.split('/').join(' › ') });
+		const wanted = cleanFolder(moveQuery);
+		if (wanted && !folders.some((f) => f.toLowerCase() === wanted.toLowerCase())) {
+			rows.push({ path: wanted, label: `New folder “${wanted.split('/').join(' › ')}”`, create: true });
+		}
+		return rows.filter((r) => r.create || r.path !== here);
+	});
+
+	async function chooseMove(i = moveIndex) {
+		const row = moveRows[i];
+		if (!row || !selected) return;
+		const uid = selected.uid;
+		showMove = false;
+		await moveTo(uid, row.path);
+		editor?.focus();
+	}
+
+	function onMoveKey(e: KeyboardEvent) {
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			if (moveRows.length) moveIndex = (moveIndex + (e.key === 'ArrowDown' ? 1 : -1) + moveRows.length) % moveRows.length;
+		} else if (e.key === 'Enter') {
+			e.preventDefault();
+			chooseMove();
+		}
+	}
+
+	$effect(() => {
+		moveQuery;
+		moveIndex = 0;
+	});
+
+	// dragging a note onto a folder in the sidebar
+	function dragNote(e: DragEvent, uid: number) {
+		dragUid = uid;
+		e.dataTransfer?.setData('text/plain', String(uid));
+		if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+	}
+
+	function overFolder(e: DragEvent, path: string) {
+		if (dragUid === null) return;
+		e.preventDefault();
+		dropOn = path;
+	}
+
+	async function dropOnFolder(e: DragEvent, path: string) {
+		e.preventDefault();
+		const uid = dragUid;
+		dragUid = null;
+		dropOn = null;
+		if (uid !== null) await moveTo(uid, path);
 	}
 
 	// ---- navigation ----
@@ -489,12 +701,13 @@ ${body}
 		if (!inTrash) await dropIfEmpty(prev);
 	}
 
-	async function go(next: View, tag: string | null = null) {
+	async function go(next: View, tag: string | null = null, folder: string | null = null) {
 		await flush();
 		const prev = selectedUid;
 		if (!inTrash) await dropIfEmpty(prev);
 		view = next;
 		tagFilter = tag;
+		folderFilter = folder;
 		menu = null;
 		confirmPurge = false;
 		if (next === 'trash') trashed = (await api.trash()).map(toNote);
@@ -518,7 +731,7 @@ ${body}
 			editor?.focus();
 			return;
 		}
-		const created = toNote(await api.create());
+		const created = toNote(await api.create(folderFilter));
 		const prev = selectedUid;
 		tagFilter = null;
 		notes = [created, ...notes];
@@ -556,6 +769,7 @@ ${body}
 		await api.restore(gone.id);
 		trashed = trashed.filter((n) => n.uid !== gone.uid);
 		notes = (await api.list()).map(toNote);
+		folders = await api.folders().catch(() => folders);
 		selectedUid = next?.uid ?? null;
 		say('Note restored');
 	}
@@ -600,7 +814,7 @@ ${body}
 
 	async function openResult(uid: number, find: string) {
 		showOmni = false;
-		if (inTrash || view !== 'all' || tagFilter) await go('all');
+		if (inTrash || view !== 'all' || tagFilter || folderFilter !== null) await go('all');
 		await select(uid);
 		await tick();
 		if (find) setTimeout(() => editor?.findText(find), 60);
@@ -647,6 +861,8 @@ ${body}
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			if (showKeys) showKeys = false;
+			else if (showMove) showMove = false;
+			else if (dirDlg) dirDlg = null;
 			else if (showSettings) showSettings = false;
 			else if (showRename) showRename = false;
 			else if (showHistory) showHistory = false;
@@ -735,6 +951,7 @@ ${body}
 			...(platform === 'linux' ? [{ label: 'Export as PDF', run: onNote(exportPdf) }] : []),
 			{ label: 'Version history', run: onNote(openHistory) },
 			'sep',
+			{ label: 'Move to folder…', run: onNote(openMove) },
 			{ label: 'Move to trash', danger: true, run: onNote(moveToTrash) }
 		];
 	}
@@ -746,8 +963,17 @@ ${body}
 		];
 	}
 
+	const folderItems = (path: string): Item[] => [
+		{ label: 'Show notes', run: () => go('all', null, path) },
+		{ label: 'New subfolder…', run: () => openDirDialog('new', path) },
+		{ label: 'Rename…', run: () => openDirDialog('rename', path) },
+		'sep',
+		{ label: 'Delete folder', danger: true, run: () => deleteDir(path) }
+	];
+
 	const generalItems = (): Item[] => [
 		{ label: 'New note', hint: 'Ctrl+N', run: newNote },
+		{ label: 'New folder…', run: () => openDirDialog('new', '') },
 		{ label: "Today's note", hint: 'Ctrl+D', run: openDaily },
 		{ label: 'Search every note', hint: 'Ctrl+K', run: openOmni },
 		'sep',
@@ -762,10 +988,12 @@ ${body}
 		menu = null;
 		const noteEl = t.closest<HTMLElement>('[data-uid]');
 		const tagEl = t.closest<HTMLElement>('[data-tag]');
+		const dirEl = t.closest<HTMLElement>('[data-folder]');
 		let items: Item[];
 		if (t.closest('.cm-editor') && selected) items = editorItems();
 		else if (noteEl) items = noteItems(Number(noteEl.dataset.uid));
 		else if (tagEl) items = tagItems(tagEl.dataset.tag!);
+		else if (dirEl) items = folderItems(dirEl.dataset.folder!);
 		else items = generalItems();
 		const height = items.reduce((h, i) => h + (i === 'sep' ? 11 : 32), 12);
 		ctx = {
@@ -785,6 +1013,9 @@ ${body}
 			const saved = JSON.parse(localStorage.getItem('pith-panels') ?? '{}');
 			sidebarOpen = saved.sidebarOpen ?? true;
 			listOpen = saved.listOpen ?? true;
+		} catch {}
+		try {
+			openFolders = JSON.parse(localStorage.getItem('pith-folders-open') ?? '[]');
 		} catch {}
 		api
 			.appInfo()
@@ -809,6 +1040,7 @@ ${body}
 		(async () => {
 			notes = (await api.list()).map(toNote);
 			trashed = (await api.trash()).map(toNote);
+			folders = await api.folders().catch(() => []);
 			loaded = true;
 			selectedUid = listed[0]?.uid ?? null;
 			emptyOldTrash();
@@ -835,7 +1067,7 @@ ${body}
 		</div>
 		<nav>
 			<div class="group first">Library</div>
-			<button class="nav" title="All notes" class:on={view === 'all' && !tagFilter} onclick={() => go('all')}>
+			<button class="nav" title="All notes" class:on={view === 'all' && !tagFilter && folderFilter === null} class:drop={dropOn === ''} ondragover={(e) => overFolder(e, '')} ondragleave={() => (dropOn = null)} ondrop={(e) => dropOnFolder(e, '')} onclick={() => go('all')}>
 				<Icon name="note" /><span class="grow">All notes</span><span class="count">{notes.length}</span>
 			</button>
 			<button class="nav" title="Today's note (Ctrl+D)" onclick={openDaily}>
@@ -847,6 +1079,31 @@ ${body}
 			<button class="nav" title="Trash" class:on={view === 'trash'} onclick={() => go('trash')}>
 				<Icon name="trash" /><span class="grow">Trash</span><span class="count">{trashed.length}</span>
 			</button>
+
+			<div class="group folders">
+				<span>Folders</span>
+				<button class="plus" title="New folder" aria-label="New folder" onclick={() => openDirDialog('new', '')}><Icon name="plus" size={14} /></button>
+			</div>
+			{#each folderRows as f (f.path)}
+				<div class="frow" style:--d={f.depth}>
+					{#if f.kids}
+						<button class="tw" aria-label={openFolders.includes(f.path) ? 'Collapse' : 'Expand'} onclick={() => toggleFolder(f.path)}><span class:rot={openFolders.includes(f.path)}><Icon name="chevron" size={13} /></span></button>
+					{:else}<span class="tw"></span>{/if}
+					<button
+						class="nav"
+						data-folder={f.path}
+						title={f.path.split('/').join(' › ')}
+						class:on={folderFilter === f.path && view === 'all' && !tagFilter}
+						class:drop={dropOn === f.path}
+						ondragover={(e) => overFolder(e, f.path)}
+						ondragleave={() => (dropOn = null)}
+						ondrop={(e) => dropOnFolder(e, f.path)}
+						onclick={() => go('all', null, folderFilter === f.path ? null : f.path)}
+					>
+						<Icon name="folder" /><span class="grow ell">{f.name}</span><span class="count">{f.count}</span>
+					</button>
+				</div>
+			{/each}
 
 			{#if tags.length}
 				<div class="group">Tags</div>
@@ -884,8 +1141,12 @@ ${body}
 			{#if tagFilter && !inTrash}
 				<button class="icon" title="Rename or merge tag" aria-label="Rename or merge tag" onclick={openRename}><Icon name="hash" size={15} /></button>
 			{/if}
+			{#if folderFilter !== null && !inTrash}
+				<button class="icon" title="New subfolder" aria-label="New subfolder" onclick={() => openDirDialog('new', folderFilter!)}><Icon name="plus" size={15} /></button>
+			{/if}
 			<button class="icon" class:open={menu === 'sort'} data-pop title="Sort" aria-label="Sort notes" onclick={() => (menu = menu === 'sort' ? null : 'sort')}><Icon name="sort" size={15} /></button>
 		</header>
+		{#if crumb}<div class="crumb">{crumb}</div>{/if}
 		{#if menu === 'sort'}
 			<div class="popover sortpop" data-pop role="menu">
 				<button role="menuitemradio" aria-checked={settings.sort === 'modified'} onclick={() => { change({ sort: 'modified' }); menu = null; }}>
@@ -902,12 +1163,13 @@ ${body}
 				{#each g.items as n (n.uid)}
 					{@const m = metas.get(n.uid)}
 					{@const colour = tagColour(m?.tags[0])}
-					<button class="note" data-uid={n.uid} class:on={n.uid === selectedUid} onclick={() => select(n.uid)}>
+					<button class="note" data-uid={n.uid} class:on={n.uid === selectedUid} draggable={!inTrash} ondragstart={(e) => dragNote(e, n.uid)} ondragend={() => { dragUid = null; dropOn = null; }} onclick={() => select(n.uid)}>
 						<span class="mk" style:--c={colour}></span>
 						<span class="body">
 							<span class="title">{m?.title}</span>
 							<span class="prev">{m?.preview || 'No additional text'}</span>
 							{#if m?.tags.length}<span class="chip" style:--c={colour}>{m.tags[0]}</span>{/if}
+							{#if folderOf(n.id) && folderFilter === null && !inTrash}<span class="where"><Icon name="folder" size={12} />{folderOf(n.id).split('/').join(' › ')}</span>{/if}
 						</span>
 						{#if n.pinned && !inTrash}<span class="pin" title="Pinned"><Icon name="pin" size={13} /></span>{/if}
 					</button>
@@ -918,6 +1180,7 @@ ${body}
 					{#if inTrash}Trash is empty.
 					{:else if view === 'pinned'}No pinned notes.
 					{:else if tagFilter}No notes with this tag.
+					{:else if folderFilter !== null}This folder is empty.
 					{:else}No notes yet.{/if}
 				</p>
 			{/if}
@@ -957,6 +1220,7 @@ ${body}
 				</button>
 				<button role="menuitem" onclick={openTagMenu}><span>Add tag</span><Icon name="hash" size={15} /></button>
 				<button role="menuitem" onclick={openHistory}><span>Version history</span><Icon name="restore" size={15} /></button>
+				<button role="menuitem" onclick={openMove}><span>Move to folder…</span><Icon name="folder" size={15} /></button>
 				<button role="menuitem" onclick={() => copyText(selected.content, 'Markdown copied')}><span>Copy as Markdown</span><Icon name="copy" size={15} /></button>
 				<button role="menuitem" onclick={exportHtml}><span>Export as HTML</span><Icon name="file" size={15} /></button>
 				{#if platform === 'linux'}
@@ -1152,6 +1416,48 @@ ${body}
 	</div>
 {/if}
 
+{#if dirDlg}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="overlay" onclick={() => (dirDlg = null)}>
+		<div class="dialog" role="dialog" tabindex="-1" aria-label={dirDlg.mode === 'new' ? 'New folder' : 'Rename folder'} onclick={(e) => e.stopPropagation()}>
+			<header>
+				<h3 class="display">{dirDlg.mode === 'new' ? (dirDlg.path ? `New folder in ${nameOf(dirDlg.path)}` : 'New folder') : `Rename ${nameOf(dirDlg.path)}`}</h3>
+				<button class="icon" aria-label="Close" onclick={() => (dirDlg = null)}><Icon name="close" /></button>
+			</header>
+			<form class="folder" onsubmit={(e) => { e.preventDefault(); submitDir(); }}>
+				<p>A real folder inside your notes folder, so other programs see it too.</p>
+				<input bind:value={dirName} use:focusSelect aria-label="Folder name" placeholder="Folder name" spellcheck="false" autocomplete="off" />
+				{#if dirErr}<p class="err">{dirErr}</p>{/if}
+				<div class="actions">
+					<button type="button" class="text" onclick={() => (dirDlg = null)}>Cancel</button>
+					<button type="submit" class="primary">{dirDlg.mode === 'new' ? 'Create' : 'Rename'}</button>
+				</div>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if showMove && selected}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="overlay" onclick={() => (showMove = false)}>
+		<div class="dialog movebox" role="dialog" tabindex="-1" aria-label="Move to folder" onclick={(e) => e.stopPropagation()}>
+			<header>
+				<h3 class="display">Move to folder</h3>
+				<button class="icon" aria-label="Close" onclick={() => (showMove = false)}><Icon name="close" /></button>
+			</header>
+			<input bind:value={moveQuery} use:focusSelect onkeydown={onMoveKey} aria-label="Search folders or type a new name" placeholder="Search folders, or type a new one" spellcheck="false" autocomplete="off" />
+			<div class="moves" role="listbox">
+				{#each moveRows as r, i (r.path + (r.create ? '+' : ''))}
+					<button role="option" aria-selected={i === moveIndex} class:on={i === moveIndex} class:create={r.create} onmousemove={() => (moveIndex = i)} onclick={() => chooseMove(i)}>
+						<Icon name={r.create ? 'plus' : 'folder'} size={15} /><span class="ell">{r.label}</span>
+					</button>
+				{/each}
+				{#if !moveRows.length}<p class="none">No other folders yet. Type a name to make one.</p>{/if}
+			</div>
+		</div>
+	</div>
+{/if}
+
 {#if showOmni}
 	<Omni {notes} onopen={openResult} onclose={() => { showOmni = false; editor?.focus(); }} />
 {/if}
@@ -1309,6 +1615,119 @@ ${body}
 	}
 	.group.first {
 		margin-top: 14px;
+	}
+	.group.folders {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 4px;
+	}
+	.group .plus {
+		display: grid;
+		place-items: center;
+		width: 22px;
+		height: 22px;
+		margin: -4px -4px -4px 0;
+		border-radius: 6px;
+		color: var(--muted);
+	}
+	.group .plus:hover {
+		background: var(--hover);
+		color: var(--text);
+	}
+	.frow {
+		display: flex;
+		align-items: center;
+		padding-left: calc(var(--d) * 14px);
+	}
+	.frow .nav {
+		flex: 1;
+		min-width: 0;
+		padding-left: 4px;
+	}
+	.tw {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 20px;
+		height: 32px;
+		color: var(--faint);
+	}
+	.tw span {
+		display: grid;
+		transition: transform 0.12s;
+	}
+	.tw .rot {
+		transform: rotate(90deg);
+	}
+	.nav.drop {
+		outline: 1.5px dashed var(--accent);
+		outline-offset: -1.5px;
+		background: color-mix(in srgb, var(--accent) 14%, transparent);
+	}
+	.sidebar.rail .frow,
+	.sidebar.rail .group.folders {
+		display: none;
+	}
+	.crumb {
+		margin: -4px 16px 8px;
+		font-size: 12px;
+		color: var(--muted);
+	}
+	.where {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		margin-top: 6px;
+		font-size: 11.5px;
+		color: var(--faint);
+	}
+	.where :global(svg) {
+		flex: none;
+	}
+	.movebox input {
+		margin: 4px 16px 8px;
+		width: calc(100% - 32px);
+		height: 36px;
+		padding: 0 12px;
+		border: 1px solid var(--line);
+		border-radius: 8px;
+		background: var(--field);
+		outline: none;
+	}
+	.movebox input:focus {
+		border-color: var(--accent);
+	}
+	.moves {
+		max-height: 260px;
+		overflow-y: auto;
+		padding: 0 8px 10px;
+	}
+	.moves button {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		height: 34px;
+		padding: 0 10px;
+		border-radius: 8px;
+		text-align: left;
+	}
+	.moves button :global(svg) {
+		color: var(--muted);
+		flex: none;
+	}
+	.moves button.on {
+		background: var(--hover);
+		box-shadow: inset 2px 0 0 var(--accent);
+	}
+	.moves button.create {
+		color: var(--accent-text);
+	}
+	.moves .none {
+		margin: 0;
+		padding: 14px 10px;
+		color: var(--muted);
 	}
 	.nav {
 		width: 100%;

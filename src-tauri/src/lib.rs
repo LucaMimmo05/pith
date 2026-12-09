@@ -27,6 +27,9 @@ struct State {
     /// When each note in `.trash` was trashed (seconds since the epoch).
     #[serde(default)]
     trashed: std::collections::HashMap<String, u64>,
+    /// The folder a trashed note came from, so restoring puts it back there.
+    #[serde(default)]
+    origin: std::collections::HashMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -292,11 +295,49 @@ fn app_info() -> AppInfo {
     }
 }
 
+// A note's id is its path inside the notes folder, without `.md` and always with `/`:
+// `Groceries` at the top, `Work/Clients/Quote` in a folder.
+
+/// Checks a folder path like `Work/Clients` (empty means the top folder).
+fn valid_folder(folder: &str) -> Result<(), String> {
+    if folder.is_empty() {
+        return Ok(());
+    }
+    for (i, part) in folder.split('/').enumerate() {
+        if part.is_empty() || part.starts_with('.') || part.contains('\\') || part.trim() != part {
+            return Err("invalid folder name".into());
+        }
+        if i == 0 && part == "attachments" {
+            return Err("that folder name is reserved for pasted images".into());
+        }
+    }
+    Ok(())
+}
+
+/// `Work/Quote` -> (`Work`, `Quote`); a note at the top has an empty folder.
+fn split_id(id: &str) -> (&str, &str) {
+    id.rsplit_once('/').unwrap_or(("", id))
+}
+
+fn join_id(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_string()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+fn folder_path(dir: &Path, folder: &str) -> PathBuf {
+    folder.split('/').filter(|p| !p.is_empty()).fold(dir.to_path_buf(), |p, part| p.join(part))
+}
+
 fn note_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
-    if id.is_empty() || id.contains('/') || id.contains('\\') || id.starts_with('.') {
+    let (folder, name) = split_id(id);
+    if id.starts_with('/') || name.is_empty() || name.starts_with('.') || name.contains('\\') {
         return Err("invalid note id".into());
     }
-    Ok(dir.join(format!("{id}.md")))
+    valid_folder(folder)?;
+    Ok(folder_path(dir, folder).join(format!("{name}.md")))
 }
 
 // ---- version history: copies of a note's earlier text in `.history/<note>/<time>.md` ----
@@ -349,6 +390,9 @@ fn snapshot(dir: &Path, id: &str, content: &str, force: bool) {
 fn move_history(dir: &Path, from: &str, to: &str) {
     let (a, b) = (history_dir(dir, from), history_dir(dir, to));
     if from != to && a.exists() && !b.exists() {
+        if let Some(parent) = b.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
         let _ = fs::rename(a, b);
     }
 }
@@ -445,11 +489,12 @@ fn base_of(id: &str) -> &str {
     }
 }
 
-fn unique_id(dir: &Path, title: &str) -> String {
-    let mut id = title.to_string();
+/// An id for `name` inside `folder` that no note uses yet ("Name", then "Name 2", ...).
+fn unique_in(dir: &Path, folder: &str, name: &str) -> String {
+    let mut id = join_id(folder, name);
     let mut n = 2;
-    while dir.join(format!("{id}.md")).exists() {
-        id = format!("{title} {n}");
+    while note_path(dir, &id).map(|p| p.exists()).unwrap_or(false) {
+        id = join_id(folder, &format!("{name} {n}"));
         n += 1;
     }
     id
@@ -476,13 +521,14 @@ fn list_trash() -> Result<Vec<Note>, String> {
 fn restore_note(id: String) -> Result<String, String> {
     let dir = notes_dir()?;
     let from = note_path(&dir.join(".trash"), &id)?;
-    let new_id = unique_id(&dir, &id);
+    let mut state = load_state(&dir);
+    // back to the folder it came from, if that folder is still there
+    let origin = state.origin.remove(&id).filter(|f| valid_folder(f).is_ok() && folder_path(&dir, f).is_dir()).unwrap_or_default();
+    let new_id = unique_in(&dir, &origin, &id);
     fs::rename(&from, note_path(&dir, &new_id)?).map_err(|e| e.to_string())?;
     move_history(&dir, &id, &new_id);
-    let mut state = load_state(&dir);
-    if state.trashed.remove(&id).is_some() {
-        save_state(&dir, &state)?;
-    }
+    state.trashed.remove(&id);
+    save_state(&dir, &state)?;
     Ok(new_id)
 }
 
@@ -493,7 +539,8 @@ fn purge_note(id: String) -> Result<(), String> {
     fs::remove_file(note_path(&dir.join(".trash"), &id)?).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(history_dir(&dir, &id));
     let mut state = load_state(&dir);
-    if state.trashed.remove(&id).is_some() {
+    let had = state.trashed.remove(&id).is_some() | state.origin.remove(&id).is_some();
+    if had {
         save_state(&dir, &state)?;
     }
     Ok(())
@@ -588,6 +635,7 @@ fn purge_old_trash(days: u64) -> Result<usize, String> {
         }
     }
     state.trashed.retain(|k, _| present.contains(k));
+    state.origin.retain(|k, _| present.contains(k));
     save_state(&dir, &state)?;
     Ok(removed)
 }
@@ -658,37 +706,166 @@ fn note_file_path(id: String) -> Result<String, String> {
     Ok(note_path(&dir, &id)?.to_string_lossy().into_owned())
 }
 
+/// Every note under `dir`, folders included. Hidden folders (`.trash`, `.history`) and the
+/// `attachments` folder at the top are skipped.
 fn read_notes(dir: &Path, state: &State) -> Result<Vec<Note>, String> {
-    let mut notes = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
-            continue;
+    fn walk(root: &Path, folder: &str, state: &State, out: &mut Vec<Note>) -> Result<(), String> {
+        for entry in fs::read_dir(folder_path(root, folder)).map_err(|e| e.to_string())?.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if folder.is_empty() && name == "attachments" {
+                    continue;
+                }
+                walk(root, &join_id(folder, &name), state, out)?;
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let id = join_id(folder, stem);
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            out.push(Note { pinned: state.pinned.contains(&id), modified: mtime(&path), content, id });
         }
-        let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
-            continue;
-        };
-        if id.starts_with('.') {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        notes.push(Note {
-            pinned: state.pinned.contains(&id),
-            modified: mtime(&path),
-            content,
-            id,
-        });
+        Ok(())
     }
+    let mut notes = Vec::new();
+    walk(dir, "", state, &mut notes)?;
     notes.sort_by(|a, b| b.modified.cmp(&a.modified));
     Ok(notes)
 }
 
+/// Every folder under `dir` (empty ones too), like `Work` and `Work/Clients`, sorted.
+fn read_folders(dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, folder: &str, out: &mut Vec<String>) {
+        for entry in fs::read_dir(folder_path(root, folder)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            if !path.is_dir() || name.starts_with('.') || (folder.is_empty() && name == "attachments") {
+                continue;
+            }
+            let id = join_id(folder, &name);
+            out.push(id.clone());
+            walk(root, &id, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out);
+    out.sort_by_key(|f| f.to_lowercase());
+    out
+}
+
 #[tauri::command]
-fn create_note() -> Result<Note, String> {
+fn list_folders() -> Result<Vec<String>, String> {
+    Ok(read_folders(&notes_dir()?))
+}
+
+#[tauri::command]
+fn create_folder(path: String) -> Result<(), String> {
+    valid_folder(&path)?;
+    if path.is_empty() {
+        return Err("invalid folder name".into());
+    }
+    fs::create_dir_all(folder_path(&notes_dir()?, &path)).map_err(|e| e.to_string())
+}
+
+/// Renames or moves a folder, with its notes. Pinned notes and histories follow.
+fn rename_folder_in(dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    valid_folder(from)?;
+    valid_folder(to)?;
+    if from.is_empty() || to.is_empty() {
+        return Err("invalid folder name".into());
+    }
+    if to == from || to.starts_with(&format!("{from}/")) {
+        return Err("a folder cannot go inside itself".into());
+    }
+    let (src, dst) = (folder_path(dir, from), folder_path(dir, to));
+    if !src.is_dir() {
+        return Err("folder not found".into());
+    }
+    if dst.exists() {
+        return Err("a folder with that name already exists".into());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+    let (hist_from, hist_to) = (history_dir(dir, from), history_dir(dir, to));
+    if hist_from.exists() && !hist_to.exists() {
+        if let Some(parent) = hist_to.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::rename(hist_from, hist_to);
+    }
+    let mut state = load_state(dir);
+    let prefix = format!("{from}/");
+    for p in state.pinned.iter_mut() {
+        if let Some(rest) = p.strip_prefix(&prefix) {
+            *p = format!("{to}/{rest}");
+        }
+    }
+    save_state(dir, &state)
+}
+
+#[tauri::command]
+fn rename_folder(from: String, to: String) -> Result<(), String> {
+    rename_folder_in(&notes_dir()?, &from, &to)
+}
+
+/// Removes a folder, but only when nothing is in it.
+#[tauri::command]
+fn delete_folder(path: String) -> Result<(), String> {
+    valid_folder(&path)?;
+    if path.is_empty() {
+        return Err("invalid folder name".into());
+    }
+    fs::remove_dir(folder_path(&notes_dir()?, &path)).map_err(|_| "The folder is not empty".to_string())
+}
+
+/// Moves a note into `folder` (created if needed; empty means the top). Returns its new id.
+fn move_note_in(dir: &Path, id: &str, folder: &str) -> Result<String, String> {
+    valid_folder(folder)?;
+    let from = note_path(dir, id)?;
+    let (current, name) = split_id(id);
+    if current == folder {
+        return Ok(id.to_string());
+    }
+    fs::create_dir_all(folder_path(dir, folder)).map_err(|e| e.to_string())?;
+    let new_id = unique_in(dir, folder, name);
+    fs::rename(&from, note_path(dir, &new_id)?).map_err(|e| e.to_string())?;
+    move_history(dir, id, &new_id);
+    let mut state = load_state(dir);
+    if let Some(slot) = state.pinned.iter_mut().find(|p| p.as_str() == id) {
+        *slot = new_id.clone();
+        save_state(dir, &state)?;
+    }
+    Ok(new_id)
+}
+
+#[tauri::command]
+fn move_note(id: String, folder: String) -> Result<String, String> {
+    move_note_in(&notes_dir()?, &id, &folder)
+}
+
+#[tauri::command]
+fn create_note(folder: Option<String>) -> Result<Note, String> {
     let dir = notes_dir()?;
-    let id = unique_id(&dir, DEFAULT_TITLE);
+    let folder = folder.unwrap_or_default();
+    valid_folder(&folder)?;
+    fs::create_dir_all(folder_path(&dir, &folder)).map_err(|e| e.to_string())?;
+    let id = unique_in(&dir, &folder, DEFAULT_TITLE);
     let path = note_path(&dir, &id)?;
     fs::write(&path, "").map_err(|e| e.to_string())?;
     Ok(Note {
@@ -711,11 +888,12 @@ fn save_note(id: String, content: String) -> Result<String, String> {
     }
     fs::write(&old, &content).map_err(|e| e.to_string())?;
 
+    let (folder, name) = split_id(&id);
     let title = title_from(&content);
-    if base_of(&id) == title {
+    if base_of(name) == title {
         return Ok(id);
     }
-    let new_id = unique_id(&dir, &title);
+    let new_id = unique_in(&dir, folder, &title);
     let new = note_path(&dir, &new_id)?;
     fs::rename(&old, &new).map_err(|e| e.to_string())?;
     move_history(&dir, &id, &new_id);
@@ -735,10 +913,11 @@ fn delete_note(id: String) -> Result<(), String> {
     let path = note_path(&dir, &id)?;
     let trash = dir.join(".trash");
     fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
-    let mut target = trash.join(format!("{id}.md"));
+    let (folder, name) = split_id(&id);
+    let mut target = trash.join(format!("{name}.md"));
     let mut n = 2;
     while target.exists() {
-        target = trash.join(format!("{id} {n}.md"));
+        target = trash.join(format!("{name} {n}.md"));
         n += 1;
     }
     fs::rename(&path, &target).map_err(|e| e.to_string())?;
@@ -747,6 +926,11 @@ fn delete_note(id: String) -> Result<(), String> {
     state.pinned.retain(|p| *p != id);
     if let Some(stem) = target.file_stem().and_then(|s| s.to_str()) {
         state.trashed.insert(stem.to_string(), now());
+        if folder.is_empty() {
+            state.origin.remove(stem);
+        } else {
+            state.origin.insert(stem.to_string(), folder.to_string());
+        }
         move_history(&dir, &id, stem);
     }
     save_state(&dir, &state)
@@ -898,6 +1082,11 @@ pub fn run() {
             open_releases,
             list_notes,
             list_trash,
+            list_folders,
+            create_folder,
+            rename_folder,
+            delete_folder,
+            move_note,
             restore_note,
             purge_note,
             note_file_path,
@@ -968,6 +1157,86 @@ mod tests {
         assert_eq!(title_from("# ..."), DEFAULT_TITLE);
         assert_eq!(title_from(""), DEFAULT_TITLE);
         assert_eq!(title_from("Ends with dots..."), "Ends with dots");
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pith-{tag}-{}-{}", std::process::id(), now()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ids_are_paths_and_stay_inside_the_notes_folder() {
+        let dir = Path::new("/n");
+        assert_eq!(note_path(dir, "A").unwrap(), PathBuf::from("/n/A.md"));
+        assert_eq!(note_path(dir, "Work/Clients/Q").unwrap(), PathBuf::from("/n/Work/Clients/Q.md"));
+        for bad in ["", "/A", "A/", "a//b", "../x", "Work/../x", ".hidden", "Work/.x", "a\\b", "attachments/x", " Work/x"] {
+            assert!(note_path(dir, bad).is_err(), "{bad:?} should be refused");
+        }
+        assert_eq!(split_id("Work/Q"), ("Work", "Q"));
+        assert_eq!(split_id("Q"), ("", "Q"));
+        assert_eq!(join_id("", "Q"), "Q");
+        assert_eq!(join_id("Work/Clients", "Q"), "Work/Clients/Q");
+    }
+
+    #[test]
+    fn notes_and_folders_are_found_in_subfolders() {
+        let dir = scratch("tree");
+        fs::create_dir_all(dir.join("Work/Clients")).unwrap();
+        fs::create_dir_all(dir.join("Empty")).unwrap();
+        fs::create_dir_all(dir.join(".trash")).unwrap();
+        fs::create_dir_all(dir.join("attachments")).unwrap();
+        fs::write(dir.join("Top.md"), "top").unwrap();
+        fs::write(dir.join("Work/Clients/Q.md"), "q").unwrap();
+        fs::write(dir.join(".trash/Gone.md"), "gone").unwrap();
+        fs::write(dir.join("attachments/a.md"), "no").unwrap();
+        let mut ids: Vec<String> = read_notes(&dir, &State::default()).unwrap().into_iter().map(|n| n.id).collect();
+        ids.sort();
+        assert_eq!(ids, ["Top", "Work/Clients/Q"]);
+        assert_eq!(read_folders(&dir), ["Empty", "Work", "Work/Clients"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_a_note_keeps_its_history_and_pin() {
+        let dir = scratch("move");
+        fs::write(dir.join("Q.md"), "quote").unwrap();
+        fs::write(dir.join("Taken.md"), "x").unwrap();
+        snapshot(&dir, "Q", "older", true);
+        save_state(&dir, &State { pinned: vec!["Q".into()], ..Default::default() }).unwrap();
+
+        let id = move_note_in(&dir, "Q", "Work/Clients").unwrap();
+        assert_eq!(id, "Work/Clients/Q");
+        assert!(dir.join("Work/Clients/Q.md").exists() && !dir.join("Q.md").exists());
+        assert_eq!(version_times(&dir, "Work/Clients/Q").len(), 1);
+        assert_eq!(load_state(&dir).pinned, ["Work/Clients/Q"]);
+
+        // same folder: nothing happens; a name clash gets a number
+        assert_eq!(move_note_in(&dir, "Work/Clients/Q", "Work/Clients").unwrap(), "Work/Clients/Q");
+        fs::write(dir.join("Work/Q.md"), "other").unwrap();
+        assert_eq!(move_note_in(&dir, "Work/Clients/Q", "Work").unwrap(), "Work/Q 2");
+        // back to the top
+        assert_eq!(move_note_in(&dir, "Work/Q 2", "").unwrap(), "Q 2");
+        assert!(move_note_in(&dir, "Q 2", "../out").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renaming_a_folder_moves_pins_and_history() {
+        let dir = scratch("rename");
+        fs::create_dir_all(dir.join("Work")).unwrap();
+        fs::write(dir.join("Work/Q.md"), "q").unwrap();
+        snapshot(&dir, "Work/Q", "older", true);
+        save_state(&dir, &State { pinned: vec!["Work/Q".into(), "Workshop".into()], ..Default::default() }).unwrap();
+
+        rename_folder_in(&dir, "Work", "Jobs/Clients").unwrap();
+        assert!(dir.join("Jobs/Clients/Q.md").exists());
+        assert_eq!(load_state(&dir).pinned, ["Jobs/Clients/Q", "Workshop"]);
+        assert_eq!(version_times(&dir, "Jobs/Clients/Q").len(), 1);
+        assert!(rename_folder_in(&dir, "Jobs", "Jobs/Clients/Inner").is_err());
+        assert!(rename_folder_in(&dir, "Nope", "X").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

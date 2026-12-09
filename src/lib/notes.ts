@@ -6,6 +6,12 @@ export type Note = {
 	pinned: boolean;
 };
 
+/** A note's id is its path without `.md`: `Groceries`, or `Work/Clients/Quote` inside folders. */
+export const folderOf = (id: string) => (id.includes('/') ? id.slice(0, id.lastIndexOf('/')) : '');
+export const nameOf = (id: string) => id.slice(id.lastIndexOf('/') + 1);
+/** True when `folder` is `of` or sits somewhere inside it. */
+export const inFolder = (folder: string, of: string) => folder === of || folder.startsWith(of + '/');
+
 export type Meta = { title: string; preview: string; tags: string[] };
 
 const stripMarks = (s: string) =>

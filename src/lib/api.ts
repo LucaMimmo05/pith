@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 
 export type Version = { time: number; preview: string; words: number };
 export type AppInfo = { platform: string; version: string; home: string };
-export type RawNote = { id: string; content: string; modified: number; pinned: boolean };
+export type RawNote = { id: string; content: string; modified: number; pinned: boolean; origin?: string };
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -18,14 +18,32 @@ const now = () => Math.floor(Date.now() / 1000);
 const histories = (): Record<string, { time: number; text: string }[]> =>
 	JSON.parse(localStorage.getItem('pith-mock-hist') ?? '{}');
 
+const splitId = (id: string): [string, string] => {
+	const i = id.lastIndexOf('/');
+	return i < 0 ? ['', id] : [id.slice(0, i), id.slice(i + 1)];
+};
+const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
+const storedFolders = (): string[] => JSON.parse(localStorage.getItem('pith-mock-folders') ?? '[]');
+const saveFolders = (f: string[]) => localStorage.setItem('pith-mock-folders', JSON.stringify(f));
+/** Folders made on purpose, plus every folder that holds a note. */
+const mockFolders = (): string[] => {
+	const all = new Set(storedFolders());
+	for (const n of load()) {
+		const parts = n.id.split('/').slice(0, -1);
+		for (let i = 1; i <= parts.length; i++) all.add(parts.slice(0, i).join('/'));
+	}
+	return [...all].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+};
+
 const mock = {
 	async list_notes(): Promise<RawNote[]> {
 		return load().sort((a, b) => b.modified - a.modified);
 	},
-	async create_note(): Promise<RawNote> {
+	async create_note({ folder }: { folder?: string | null } = {}): Promise<RawNote> {
 		const all = load();
-		let id = 'New note';
-		for (let n = 2; all.some((x) => x.id === id); n++) id = `New note ${n}`;
+		const f = folder ?? '';
+		let id = join(f, 'New note');
+		for (let n = 2; all.some((x) => x.id === id); n++) id = join(f, `New note ${n}`);
 		const note = { id, content: '', modified: now(), pinned: false };
 		store([...all, note]);
 		return note;
@@ -38,9 +56,10 @@ const mock = {
 		note.modified = now();
 		const first = content.split('\n').find((l) => l.trim()) ?? '';
 		const title = first.replace(/^#+\s*/, '').trim().slice(0, 60) || 'New note';
-		if (id.replace(/ \d+$/, '') !== title) {
-			let next = title;
-			for (let n = 2; all.some((x) => x.id === next); n++) next = `${title} ${n}`;
+		const [folder, name] = splitId(id);
+		if (name.replace(/ \d+$/, '') !== title) {
+			let next = join(folder, title);
+			for (let n = 2; all.some((x) => x.id === next); n++) next = join(folder, `${title} ${n}`);
 			note.id = next;
 		}
 		store(all);
@@ -48,7 +67,9 @@ const mock = {
 	},
 	async delete_note({ id }: { id: string }) {
 		const all = load();
-		const gone = all.find((n) => n.id === id);
+		const found = all.find((n) => n.id === id);
+		const [origin, name] = splitId(id);
+		const gone = found && { ...found, id: name, origin };
 		if (gone) localStorage.setItem(TRASH, JSON.stringify([gone, ...loadTrash()]));
 		store(all.filter((n) => n.id !== id));
 	},
@@ -59,9 +80,10 @@ const mock = {
 		const gone = loadTrash().find((n) => n.id === id);
 		if (!gone) return id;
 		const all = load();
-		let next = id;
-		for (let n = 2; all.some((x) => x.id === next); n++) next = `${id} ${n}`;
-		store([...all, { ...gone, id: next, pinned: false }]);
+		const folder = gone.origin && mockFolders().includes(gone.origin) ? gone.origin : '';
+		let next = join(folder, id);
+		for (let n = 2; all.some((x) => x.id === next); n++) next = join(folder, `${id} ${n}`);
+		store([...all, { id: next, content: gone.content, modified: gone.modified, pinned: false }]);
 		localStorage.setItem(TRASH, JSON.stringify(loadTrash().filter((n) => n.id !== id)));
 		return next;
 	},
@@ -125,6 +147,35 @@ const mock = {
 		if (list[0]?.text !== text) list.unshift({ time: now(), text });
 		localStorage.setItem('pith-mock-hist', JSON.stringify(all));
 	},
+	async list_folders(): Promise<string[]> {
+		return mockFolders();
+	},
+	async create_folder({ path }: { path: string }) {
+		saveFolders([...new Set([...storedFolders(), path])]);
+	},
+	async rename_folder({ from, to }: { from: string; to: string }) {
+		if (to === from || to.startsWith(from + '/')) throw 'a folder cannot go inside itself';
+		if (mockFolders().includes(to)) throw 'a folder with that name already exists';
+		const re = (x: string) => (x === from || x.startsWith(from + '/') ? to + x.slice(from.length) : x);
+		store(load().map((n) => ({ ...n, id: re(n.id) })));
+		saveFolders(storedFolders().map(re));
+	},
+	async delete_folder({ path }: { path: string }) {
+		if (load().some((n) => n.id.startsWith(path + '/')) || mockFolders().some((f) => f.startsWith(path + '/'))) throw 'The folder is not empty';
+		saveFolders(storedFolders().filter((f) => f !== path));
+	},
+	async move_note({ id, folder }: { id: string; folder: string }): Promise<string> {
+		const all = load();
+		const note = all.find((n) => n.id === id);
+		const [current, name] = splitId(id);
+		if (!note || current === folder) return id;
+		let next = join(folder, name);
+		for (let n = 2; all.some((x) => x.id === next); n++) next = join(folder, `${name} ${n}`);
+		note.id = next;
+		if (folder) saveFolders([...new Set([...storedFolders(), folder])]);
+		store(all);
+		return next;
+	},
 	async set_zoom({ factor }: { factor: number }) {
 		void factor;
 	},
@@ -154,7 +205,7 @@ function call<T>(cmd: Cmd, args?: Record<string, unknown>): Promise<T> {
 
 export const api = {
 	list: () => call<RawNote[]>('list_notes'),
-	create: () => call<RawNote>('create_note'),
+	create: (folder?: string | null) => call<RawNote>('create_note', { folder: folder ?? null }),
 	save: (id: string, content: string) => call<string>('save_note', { id, content }),
 	remove: (id: string) => call<void>('delete_note', { id }),
 	discard: (id: string) => call<void>('discard_note', { id }),
@@ -163,6 +214,11 @@ export const api = {
 	purge: (id: string) => call<void>('purge_note', { id }),
 	path: (id: string) => call<string>('note_file_path', { id }),
 	pin: (id: string, pinned: boolean) => call<void>('set_pinned', { id, pinned }),
+	folders: () => call<string[]>('list_folders'),
+	createFolder: (path: string) => call<void>('create_folder', { path }),
+	renameFolder: (from: string, to: string) => call<void>('rename_folder', { from, to }),
+	deleteFolder: (path: string) => call<void>('delete_folder', { path }),
+	moveNote: (id: string, folder: string) => call<string>('move_note', { id, folder }),
 	notesDir: () => call<string>('get_notes_dir'),
 	setNotesDir: (path: string) => call<string>('set_notes_dir', { path }),
 	attach: (data: string, ext: string) => call<string>('save_attachment', { data, ext }),

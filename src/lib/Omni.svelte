@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import Icon from './Icon.svelte';
 	import { omniSearch, type Segment } from './omni';
-	import { parse, tagColour, type Note } from './notes';
+	import { parse, tagColour, folderOf, type Note } from './notes';
 
 	let {
 		notes,
@@ -20,7 +20,7 @@
 	let input: HTMLInputElement;
 	let list: HTMLDivElement;
 
-	type Row = { uid: number; title: Segment[]; lines: Segment[][]; find: string; tag?: string; when?: string };
+	type Row = { uid: number; title: Segment[]; lines: Segment[][]; find: string; tag?: string; when?: string; folder: string };
 
 	const rows = $derived.by((): Row[] => {
 		if (!query.trim()) {
@@ -34,7 +34,8 @@
 						title: [{ text: m.title, hit: false }],
 						lines: m.preview ? [[{ text: m.preview.slice(0, 120), hit: false }]] : [],
 						find: '',
-						tag: m.tags[0]
+						tag: m.tags[0],
+						folder: folderOf(n.id)
 					};
 				});
 		}
@@ -43,7 +44,8 @@
 			title: h.title,
 			lines: h.lines,
 			find: h.find,
-			tag: parse(h.note.content).tags[0]
+			tag: parse(h.note.content).tags[0],
+			folder: folderOf(h.note.id)
 		}));
 	});
 
@@ -107,7 +109,7 @@
 				<button class="row" class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
 					<span class="mk" style:--c={tagColour(r.tag)}></span>
 					<span class="text">
-						<span class="t">{#each r.title as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}</span>
+						<span class="t">{#each r.title as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}{#if r.folder}<span class="where">{r.folder.split('/').join(' › ')}</span>{/if}</span>
 						{#each r.lines as line}
 							<span class="s">{#each line as s}{#if s.hit}<mark>{s.text}</mark>{:else}{s.text}{/if}{/each}</span>
 						{/each}
@@ -246,6 +248,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.where {
+		margin-left: 10px;
+		font-size: 11.5px;
+		font-weight: 400;
+		color: var(--faint);
 	}
 	mark {
 		background: color-mix(in srgb, var(--accent) 28%, transparent);
