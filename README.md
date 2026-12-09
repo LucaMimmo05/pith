@@ -35,6 +35,9 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 
 ## A closer look
 
+<p align="center"><img src="assets/demo-quick-note.gif" alt="The quick-capture window: type a note with a tag, and it is saved on its own" width="560"></p>
+<p align="center"><sub>Quick capture (<code>pith --new</code>): write, press <code>Esc</code>, done.</sub></p>
+
 <p align="center"><img src="assets/screenshot-search.png" alt="The Ctrl+K search finding two notes from a query with two typos, with the matches highlighted" width="860"></p>
 <p align="center"><sub><code>Ctrl+K</code> searches every note and forgives typos.</sub></p>
 
