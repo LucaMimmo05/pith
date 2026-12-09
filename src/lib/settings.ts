@@ -6,7 +6,7 @@ export type Settings = {
 	/** Days a note stays in the trash before it is deleted for good; 0 keeps it forever. */
 	trashDays: number;
 	sort: 'modified' | 'title';
-	/** Look on GitHub once a day for a newer Pith and say so in the sidebar. */
+	/** Look on GitHub for a newer Pith and say so in the sidebar. */
 	checkUpdates: boolean;
 };
 
@@ -39,7 +39,7 @@ export function applySettings(s: Settings) {
 	zoomTo(zoomLevels[s.size]);
 }
 
-// ---- update notice: asks GitHub for the newest release, at most once a day ----
+// ---- update notice: asks GitHub for the newest release, at most once an hour ----
 const UPDATE_KEY = 'pith-update';
 type UpdateState = { checked: number; latest: string; dismissed: string };
 const loadUpdate = (): UpdateState => {
@@ -65,7 +65,10 @@ export function isNewer(a: string, b: string): boolean {
 export async function newerVersion(current: string, enabled: boolean): Promise<string> {
 	if (!enabled) return '';
 	let u = loadUpdate();
-	if (Date.now() - u.checked > 24 * 3600 * 1000) {
+	// ask again after an hour while nothing newer is known (a release can appear any time),
+	// and after a day once an update is already announced
+	const known = u.latest !== '' && isNewer(u.latest, current);
+	if (Date.now() - u.checked > (known ? 24 : 1) * 3600 * 1000) {
 		try {
 			const res = await fetch('https://api.github.com/repos/LucaMimmo05/pith/releases?per_page=5', {
 				headers: { Accept: 'application/vnd.github+json' }

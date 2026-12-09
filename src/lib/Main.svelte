@@ -1348,7 +1348,7 @@ ${body}
 					</div>
 				</div>
 				<div class="pref">
-					<div class="what"><strong>Check for updates</strong><span>Looks on GitHub once a day and tells you here</span></div>
+					<div class="what"><strong>Check for updates</strong><span>Looks on GitHub when Pith starts and tells you here</span></div>
 					<button class="switch" role="switch" aria-checked={settings.checkUpdates} aria-label="Check for updates" class:on={settings.checkUpdates} onclick={() => change({ checkUpdates: !settings.checkUpdates })}><span></span></button>
 				</div>
 				<div class="folder">
