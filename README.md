@@ -33,6 +33,14 @@ Every note is a Markdown file in `~/Notes`, so your notes stay yours: readable b
 - Right-click menus for the editor, notes and tags; light and dark theme, and three interface sizes.
 - Small and fast: a ~6 MB native binary (Tauri), no Electron.
 
+## A closer look
+
+<p align="center"><img src="assets/screenshot-search.png" alt="The Ctrl+K search finding two notes from a query with two typos, with the matches highlighted" width="860"></p>
+<p align="center"><sub><code>Ctrl+K</code> searches every note and forgives typos.</sub></p>
+
+<p align="center"><img src="assets/screenshot-history.png" alt="The version history dialog with three saved versions of a note and a Restore this version button" width="860"></p>
+<p align="center"><sub>Every note keeps its earlier versions, and you can restore any of them.</sub></p>
+
 ## Install
 
 Download the `.deb` from the [latest release](https://github.com/LucaMimmo05/pith/releases/latest):
