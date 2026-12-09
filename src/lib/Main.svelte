@@ -1086,9 +1086,6 @@ ${body}
 			</div>
 			{#each folderRows as f (f.path)}
 				<div class="frow" style:--d={f.depth}>
-					{#if f.kids}
-						<button class="tw" aria-label={openFolders.includes(f.path) ? 'Collapse' : 'Expand'} onclick={() => toggleFolder(f.path)}><span class:rot={openFolders.includes(f.path)}><Icon name="chevron" size={13} /></span></button>
-					{:else}<span class="tw"></span>{/if}
 					<button
 						class="nav"
 						data-folder={f.path}
@@ -1102,6 +1099,9 @@ ${body}
 					>
 						<Icon name="folder" /><span class="grow ell">{f.name}</span><span class="count">{f.count}</span>
 					</button>
+					{#if f.kids}
+						<button class="tw" aria-label={openFolders.includes(f.path) ? 'Collapse' : 'Expand'} onclick={() => toggleFolder(f.path)}><span class:rot={openFolders.includes(f.path)}><Icon name="chevron" size={13} /></span></button>
+					{/if}
 				</div>
 			{/each}
 
@@ -1636,22 +1636,32 @@ ${body}
 		color: var(--text);
 	}
 	.frow {
-		display: flex;
-		align-items: center;
-		padding-left: calc(var(--d) * 14px);
+		position: relative;
+		padding-left: calc(var(--d) * 16px);
 	}
 	.frow .nav {
-		flex: 1;
-		min-width: 0;
-		padding-left: 4px;
+		padding-right: 30px;
 	}
 	.tw {
+		position: absolute;
+		right: 4px;
+		top: 4px;
 		display: grid;
 		place-items: center;
-		flex: none;
-		width: 20px;
-		height: 32px;
+		width: 24px;
+		height: 24px;
+		border-radius: 6px;
 		color: var(--faint);
+	}
+	.tw:hover {
+		background: var(--hover);
+		color: var(--text);
+	}
+	.nav.on ~ .tw {
+		color: var(--accent-ink);
+	}
+	.nav.on ~ .tw:hover {
+		background: rgba(0, 0, 0, 0.1);
 	}
 	.tw span {
 		display: grid;
@@ -1873,6 +1883,12 @@ ${body}
 		justify-content: space-between;
 		padding: 14px 8px 8px 18px;
 		flex: none;
+	}
+	.list header h2 {
+		margin-right: auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	h2 {
 		margin: 0;
