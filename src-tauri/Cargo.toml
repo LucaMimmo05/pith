@@ -1,6 +1,6 @@
 [package]
 name = "pith"
-version = "0.10.0"
+version = "0.10.1"
 description = "Quick, clean notes"
 authors = ["Alpwise"]
 edition = "2024"
