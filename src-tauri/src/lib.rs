@@ -5,11 +5,17 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    Emitter, Manager, WindowEvent,
+    WindowEvent,
 };
+use tauri::{Emitter, Manager};
+
+/// On Android there is no real home folder: everything lives in the app's private data folder.
+#[cfg(target_os = "android")]
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 const DEFAULT_TITLE: &str = "New note";
 
@@ -39,6 +45,11 @@ struct Config {
 
 /// The user's home folder, from the OS (`HOME` on Linux, the profile folder on Windows).
 fn home() -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    {
+        return DATA_DIR.get().cloned().ok_or_else(|| "app data folder not ready".to_string());
+    }
+    #[cfg(not(target_os = "android"))]
     dirs::home_dir().ok_or_else(|| "could not find your home folder".to_string())
 }
 
@@ -1001,6 +1012,7 @@ fn quit_app(app: tauri::AppHandle) {
 fn show_window(app: &tauri::AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.show();
+        #[cfg(desktop)]
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
@@ -1022,15 +1034,33 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_dialog::init());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        if args.iter().any(|a| a == "--new") {
+            show_quick(app);
+        } else if !args.iter().any(|a| a == "--background") {
+            show_window(app, "main");
+        }
+    }));
+    // Closing the window only hides it, so the next shortcut press is instant.
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = window.hide();
+            let _ = window.emit("window-hidden", ());
+        }
+    });
     builder
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if args.iter().any(|a| a == "--new") {
-                show_quick(app);
-            } else if !args.iter().any(|a| a == "--background") {
-                show_window(app, "main");
-            }
-        }))
         .setup(|app| {
+            #[cfg(target_os = "android")]
+            {
+                let dir = app.path().app_data_dir()?;
+                fs::create_dir_all(&dir)?;
+                let _ = DATA_DIR.set(dir);
+            }
+            #[cfg(desktop)]
+            {
             // The tray icon keeps Pith reachable while its windows are hidden.
             let open = MenuItem::with_id(app, "open", "Open Pith", true, None::<&str>)?;
             let quick = MenuItem::with_id(app, "quick", "Quick note", true, None::<&str>)?;
@@ -1054,6 +1084,7 @@ pub fn run() {
             if let Err(e) = tray.build(app) {
                 eprintln!("tray icon unavailable: {e}");
             }
+            }
 
             let args: Vec<String> = std::env::args().collect();
             if args.iter().any(|a| a == "--new") {
@@ -1062,14 +1093,6 @@ pub fn run() {
                 show_window(app.handle(), "main");
             }
             Ok(())
-        })
-        // Closing the window only hides it, so the next shortcut press is instant.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-                let _ = window.emit("window-hidden", ());
-            }
         })
         .invoke_handler(tauri::generate_handler![
             get_notes_dir,
