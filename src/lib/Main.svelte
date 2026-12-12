@@ -49,6 +49,10 @@
 	let folderError = $state('');
 	let folderPath = $state('');
 	let platform = $state('linux');
+	// Phone layout: one screen at a time (the note list or a note), the sidebar as a drawer.
+	let mobile = $state(false);
+	let screen = $state<'list' | 'note'>('list');
+	let drawer = $state(false);
 	let home = $state('');
 	// Shortens the home folder to `~`, on any OS.
 	function tilde(p: string) {
@@ -322,6 +326,7 @@
 		const prev = selectedUid;
 		notes = [created, ...notes];
 		selectedUid = created.uid;
+		screen = 'note';
 		quiet();
 		await queueSave(created.uid);
 		await dropIfEmpty(prev);
@@ -692,6 +697,7 @@ ${body}
 
 	// ---- navigation ----
 	async function select(uid: number | null) {
+		if (uid !== null) screen = 'note';
 		if (uid === selectedUid) return;
 		await flush();
 		const prev = selectedUid;
@@ -736,6 +742,7 @@ ${body}
 		tagFilter = null;
 		notes = [created, ...notes];
 		selectedUid = created.uid;
+		screen = 'note';
 		await dropIfEmpty(prev);
 	}
 
@@ -759,6 +766,7 @@ ${body}
 		trashed = (await api.trash()).map(toNote);
 		menu = null;
 		selectedUid = next?.uid ?? null;
+		if (mobile) screen = 'list';
 	}
 
 	async function restore() {
@@ -771,6 +779,7 @@ ${body}
 		notes = (await api.list()).map(toNote);
 		folders = await api.folders().catch(() => folders);
 		selectedUid = next?.uid ?? null;
+		if (mobile) screen = 'list';
 		say('Note restored');
 	}
 
@@ -788,6 +797,7 @@ ${body}
 		trashed = trashed.filter((n) => n.uid !== gone.uid);
 		confirmPurge = false;
 		selectedUid = next?.uid ?? null;
+		if (mobile) screen = 'list';
 	}
 
 	async function copyText(text: string, done: string) {
@@ -1009,6 +1019,9 @@ ${body}
 	}
 
 	onMount(() => {
+		const mq = window.matchMedia('(max-width: 760px)');
+		mobile = mq.matches;
+		mq.addEventListener('change', (e) => (mobile = e.matches));
 		try {
 			const saved = JSON.parse(localStorage.getItem('pith-panels') ?? '{}');
 			sidebarOpen = saved.sidebarOpen ?? true;
@@ -1060,12 +1073,17 @@ ${body}
 
 <svelte:window onkeydown={onKey} onclick={onWindowClick} oncontextmenu={onContext} onblur={() => (ctx = null)} />
 
-<div class="app" style:grid-template-columns="{sidebarOpen ? '220px' : '60px'} {listOpen ? '312px' : '0px'} minmax(0, 1fr)">
-	<aside class="sidebar" class:rail={!sidebarOpen} aria-label="Navigation">
+<div class="app" class:mobile style:grid-template-columns={mobile ? null : `${sidebarOpen ? '220px' : '60px'} ${listOpen ? '312px' : '0px'} minmax(0, 1fr)`}>
+	{#if mobile && drawer}
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+		<div class="scrim" onclick={() => (drawer = false)}></div>
+	{/if}
+	<aside class="sidebar" class:rail={!sidebarOpen && !mobile} class:open={drawer} aria-label="Navigation">
 		<div class="brand"><img src="/icon.svg" alt="" width="24" height="24" /><span class="display">Pith</span>
 			<button class="icon push" title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} onclick={() => togglePanel('sidebar')}><Icon name="sidebar" /></button>
 		</div>
-		<nav>
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions -->
+		<nav onclick={(e) => { if (mobile && !(e.target as Element).closest('.tw')) drawer = false; }}>
 			<div class="group first">Library</div>
 			<button class="nav" title="All notes" class:on={view === 'all' && !tagFilter && folderFilter === null} class:drop={dropOn === ''} ondragover={(e) => overFolder(e, '')} ondragleave={() => (dropOn = null)} ondrop={(e) => dropOnFolder(e, '')} onclick={() => go('all')}>
 				<Icon name="note" /><span class="grow">All notes</span><span class="count">{notes.length}</span>
@@ -1114,7 +1132,8 @@ ${body}
 				{/each}
 			{/if}
 		</nav>
-		<div class="foot">
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+		<div class="foot" onclick={() => mobile && (drawer = false)}>
 			{#if newVersion}
 				<div class="update">
 					<button class="nav" title="Open the download page" onclick={() => api.openReleases()}>
@@ -1123,16 +1142,17 @@ ${body}
 					<button class="x" aria-label="Dismiss" title="Dismiss" onclick={() => { dismissUpdate(newVersion); newVersion = ''; }}><Icon name="close" size={13} /></button>
 				</div>
 			{/if}
-			<button class="nav" title="Open notes folder" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>
+			{#if platform !== 'android'}<button class="nav" title="Open notes folder" onclick={() => api.openFolder()}><Icon name="folder" /><span class="grow ell">Open {notesDir}</span></button>{/if}
 			<button class="nav" title="Settings" onclick={openSettings}><Icon name="sliders" /><span class="grow">Settings</span></button>
-			<button class="nav" title="Shortcuts" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>
+			{#if !mobile}<button class="nav" title="Shortcuts" onclick={() => (showKeys = true)}><Icon name="keyboard" /><span class="grow">Shortcuts</span></button>{/if}
 		</div>
 	</aside>
 
-	<section class="list" class:closed={!listOpen} aria-label="Notes">
+	<section class="list" class:closed={!listOpen && !mobile} class:hide={mobile && screen !== 'list'} aria-label="Notes">
 		<div class="tools">
+			{#if mobile}<button class="icon" aria-label="Menu" onclick={() => (drawer = true)}><Icon name="sidebar" /></button>{/if}
 			<button class="search" onclick={openOmni} aria-label="Search every note">
-			<Icon name="search" size={15} /><span class="grow">Search</span><kbd>Ctrl K</kbd>
+			<Icon name="search" size={15} /><span class="grow">Search</span>{#if !mobile}<kbd>Ctrl K</kbd>{/if}
 		</button>
 		<button class="add" title="New note (Ctrl+N)" aria-label="New note" onclick={newNote}><Icon name="plus" size={17} /></button>
 		</div>
@@ -1187,10 +1207,14 @@ ${body}
 		</div>
 	</section>
 
-	<main class="pane">
+	<main class="pane" class:hide={mobile && screen !== 'note'}>
 		<div class="bar">
+			{#if mobile}
+				<button class="icon" aria-label="Back to notes" onclick={async () => { await select(null); screen = 'list'; }}><Icon name="chevron" /></button>
+			{:else}
 			<button class="icon" title={listOpen ? 'Hide note list' : 'Show note list'} aria-label="Toggle note list" onclick={() => togglePanel('list')}><Icon name="list" /></button>
-			{#if selected}
+			{/if}
+			{#if selected && !mobile}
 				<button class="file" title="Copy file path" onclick={() => copyText(filePath, 'Path copied')}><Icon name="file" size={14} /><span>{filePath}</span></button>
 			{/if}
 			<span class="grow"></span>
@@ -1335,10 +1359,10 @@ ${body}
 						{/each}
 					</div>
 				</div>
-				<div class="pref">
+				{#if platform !== 'android'}<div class="pref">
 					<div class="what"><strong>Start at login</strong><span>Opens hidden, so <code>pith --new</code> is instant</span></div>
 					<button class="switch" role="switch" aria-checked={autostart} aria-label="Start at login" class:on={autostart} onclick={toggleAutostart}><span></span></button>
-				</div>
+				</div>{/if}
 				<div class="pref">
 					<div class="what"><strong>Empty trash automatically</strong><span>Deletes notes for good after this long</span></div>
 					<div class="seg" role="radiogroup" aria-label="Empty trash automatically">
@@ -1351,14 +1375,14 @@ ${body}
 					<div class="what"><strong>Check for updates</strong><span>Looks on GitHub when Pith starts and tells you here</span></div>
 					<button class="switch" role="switch" aria-checked={settings.checkUpdates} aria-label="Check for updates" class:on={settings.checkUpdates} onclick={() => change({ checkUpdates: !settings.checkUpdates })}><span></span></button>
 				</div>
-				<div class="folder">
+				{#if platform !== 'android'}<div class="folder">
 					<div class="what"><strong>Notes folder</strong><span>Plain Markdown files. Notes in the old folder stay where they are.</span></div>
 					<div class="row">
 						<span class="path ell" title={folderPath}>{notesDir}</span>
 						<button type="button" class="primary" onclick={chooseFolder}>Choose…</button>
 					</div>
 					{#if folderError}<p class="err">{folderError}</p>{/if}
-				</div>
+				</div>{/if}
 			</div>
 		</div>
 	</div>
@@ -2442,6 +2466,26 @@ ${body}
 	}
 
 	/* shortcuts dialog */
+	@media (max-width: 760px) {
+		.overlay {
+			place-items: end center;
+		}
+		.overlay .dialog {
+			width: 100%;
+			max-height: 88dvh;
+			overflow-y: auto;
+			border-radius: 18px 18px 0 0;
+			border-bottom: 0;
+			padding-bottom: 22px;
+		}
+		.vbody {
+			grid-template-columns: 1fr;
+			height: auto;
+		}
+		.vlist {
+			max-height: 160px;
+		}
+	}
 	.overlay {
 		position: fixed;
 		inset: 0;
@@ -2544,10 +2588,98 @@ ${body}
 		z-index: 20;
 	}
 
-	@media (max-width: 760px) {
-		.sidebar {
-			display: none;
-		}
+	.hide {
+		display: none !important;
+	}
+	/* Phone layout: one screen at a time, the sidebar slides in over it. */
+	.app.mobile {
+		display: block;
+		height: 100dvh;
+	}
+	.app.mobile .list,
+	.app.mobile .pane {
+		width: 100%;
+		height: 100dvh;
+		border-right: 0;
+	}
+	.app.mobile .sidebar {
+		position: fixed;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: min(300px, 86vw);
+		z-index: 30;
+		transform: translateX(-102%);
+		transition: transform 0.2s ease;
+		padding-top: 24px;
+	}
+	.app.mobile .sidebar.open {
+		transform: none;
+		box-shadow: var(--shadow);
+	}
+	.app.mobile .sidebar .brand .push {
+		display: none;
+	}
+	.scrim {
+		position: fixed;
+		inset: 0;
+		background: rgba(0, 0, 0, 0.35);
+		z-index: 25;
+	}
+	/* Thumb zone: everything you tap sits in a dock at the bottom; the top is for reading. */
+	.app.mobile .list {
+		position: relative;
+	}
+	.app.mobile .list > .tools {
+		order: 10;
+		padding: 8px 12px 10px;
+		gap: 10px;
+		border-top: 1px solid var(--line);
+		background: var(--list);
+	}
+	.app.mobile .search {
+		height: 48px;
+		border-radius: 24px;
+		font-size: 15px;
+	}
+	.app.mobile .add {
+		width: 52px;
+		height: 52px;
+		box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+	}
+	.app.mobile .pane > .bar {
+		order: 10;
+		height: 56px;
+		padding: 0 6px;
+		gap: 2px;
+		border-top: 1px solid var(--line);
+		background: var(--bg);
+	}
+	.app.mobile .bar .badge {
+		display: none;
+	}
+	.app.mobile .pane .popover {
+		top: auto;
+		bottom: 62px;
+		right: 8px;
+		width: min(280px, calc(100vw - 16px));
+	}
+	.app.mobile .popover button {
+		height: 46px;
+	}
+	.app.mobile .tagpop input {
+		height: 44px;
+	}
+	.app.mobile .icon,
+	.app.mobile .nav,
+	.app.mobile .note {
+		min-height: 44px;
+	}
+	.app.mobile .icon {
+		min-width: 44px;
+	}
+	.app.mobile .bar .icon:first-child {
+		transform: rotate(180deg);
 	}
 
 	/* The PDF export prints this article and nothing else. */

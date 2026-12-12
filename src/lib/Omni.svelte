@@ -296,4 +296,23 @@
 		margin-left: 8px;
 		color: var(--muted);
 	}
+	/* On a phone the search sits at the bottom, in reach of the thumb, with results above it. */
+	@media (max-width: 760px) {
+		.omni-overlay {
+			align-items: flex-end;
+			padding-top: 0;
+		}
+		.omni {
+			width: 100%;
+			max-height: 82dvh;
+			flex-direction: column-reverse;
+			border-radius: 18px 18px 0 0;
+			border-bottom: 0;
+		}
+		.field {
+			height: 60px;
+			border-bottom: 0;
+			border-top: 1px solid var(--line);
+		}
+	}
 </style>
