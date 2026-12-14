@@ -51,6 +51,7 @@
     ],
     "linux": {
       "deb": {
+        "desktopTemplate": "pith.desktop",
         "depends": [
           "libayatana-appindicator3-1"
         ]
